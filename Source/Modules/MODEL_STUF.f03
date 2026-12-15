@@ -890,6 +890,12 @@
 !                                   1) 0 if there are no offsets for this CBAR, or
 !                                   2) Offset key (row in array BAROFF where the 3 components at each of the 2 grids can be found)
 
+!                                 The last word is the OFFT code (field 9 of CBAR, CBEAM): the sum of
+!                                   1 if the V vector is in the basic system (default: global system of grid A)
+!                                   2 if the offset at end A is in the offset system (default: global system of grid A)
+!                                   4 if the offset at end B is in the offset system (default: global system of grid B)
+!                                 The offset system has x from grid A to grid B, z along x cross v and y along z cross x
+
 !        3)   BUSH       9 words: (1st 5 read by call to subr ELEPRO, next 4 by subr BD_CBUSH)
 !                                 1) Elem ID
 !                                 2) Prop ID

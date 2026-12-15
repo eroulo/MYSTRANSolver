@@ -588,6 +588,8 @@
       CHARACTER( 9*BYTE)              :: VVEC_TYPE         ! Type of V vector on this CBAR/CBEAM
 
       LOGICAL                         :: IS_CBEAM          ! True if this entry is a CBEAM
+      CHARACTER(LEN=JCARD_LEN)        :: OFFT              ! Field 9
+      INTEGER(LONG)                   :: OFFT_CODE         ! See the description of EDAT in module MODEL_STUF
 
       INTEGER(LONG)                   :: G0   = 0          ! Grid specifying V vector for this CBAR/CBEAM, if input
       INTEGER(LONG)                   :: I4INP     = 0     ! A value read from input file that should be an integer value
@@ -806,16 +808,30 @@
        ! Write warnings and errors if any
       CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,0 )     ! Make sure that there are no imbedded blanks in fields 2-8
       IS_CBEAM = (JCARD(1)(1:5) == 'CBEAM')
-      IF (IS_CBEAM) THEN                                   ! CBEAM field 9 is OFFT (character) or BIT (real). Offsets are in the
-         IF (JCARD(9)(1:) /= ' ') THEN                     ! global systems of the grids and v in that of grid A (OFFT = GGG), and
-            IF (ADJUSTL(JCARD(9)) /= 'GGG') THEN           ! the built in twist BIT is not in the element
-               FATAL_ERR = FATAL_ERR + 1
-               WRITE(ERR,1971) ELID, JCARD(9)
-               WRITE(F06,1971) ELID, JCARD(9)
-            ENDIF
+
+      OFFT_CODE = 0                                        ! Field 9 is OFFT: 3 characters. The 1st is G if v is in the global system
+      IF (JCARD(9)(1:) /= ' ') THEN                        ! of grid A, B if in basic. The 2nd and 3rd are G if the offsets at ends A
+         OFFT = ADJUSTL(JCARD(9))                          ! and B are in the global systems of the grids, O (or E) if in the offset
+         JERR = 0                                          ! system. On a CBEAM the field can also be the built in twist BIT (real),
+         IF (LEN_TRIM(OFFT) /= 3) JERR = 1                 ! which is not in the element
+         IF      (OFFT(1:1) == 'B') THEN
+            OFFT_CODE = OFFT_CODE + 1
+         ELSE IF (OFFT(1:1) /= 'G') THEN
+            JERR = 1
          ENDIF
-      ELSE
-         CALL CARD_FLDS_NOT_BLANK ( JCARD,0,0,0,0,0,0,0,9 )
+         DO J=2,3
+            IF      ((OFFT(J:J) == 'O') .OR. (OFFT(J:J) == 'E')) THEN
+               OFFT_CODE = OFFT_CODE + 2*(J-1)
+            ELSE IF (OFFT(J:J) /= 'G') THEN
+               JERR = 1
+            ENDIF
+         ENDDO
+         IF (JERR /= 0) THEN
+            OFFT_CODE = 0
+            FATAL_ERR = FATAL_ERR + 1
+            WRITE(ERR,1971) TRIM(JCARD(1)), ELID, JCARD(9)
+            WRITE(F06,1971) TRIM(JCARD(1)), ELID, JCARD(9)
+         ENDIF
       ENDIF
       CALL CRDERR ( CARD )                                 ! CRDERR prints errors found when reading fields
 
@@ -889,6 +905,9 @@
 
       ENDIF
 
+      NEDAT = NEDAT + 1                                    ! OFFT code (see the description of EDAT in module MODEL_STUF)
+      EDAT(NEDAT) = OFFT_CODE
+
       ! CBEAM optional third card: SA, SB (scalar or grid points for the warping DOF's). Cross section warping is not in the element
       IF (IS_CBEAM .AND. (ICONT == 1)) THEN
          IF (LARGE_FLD_INP == 'N') THEN
@@ -921,8 +940,8 @@
  1161 FORMAT(' *ERROR  1161: PROGRAMMING ERROR IN SUBROUTINE ',A                                                                   &
                     ,/,14X,' TOO MANY CBAR/CBEAM OFFSETS. LIMIT IS ',I8)
 
- 1971 FORMAT(' *ERROR  1971: FIELD 9 (OFFT/BIT) OF CBEAM ',A,' IS "',A,'". ONLY OFFT = GGG (OR BLANK) IS AVAILABLE: OFFSETS IN THE',  &
-                    ' GLOBAL SYSTEMS OF THE GRIDS,',/,14X,' V VECTOR IN THE GLOBAL SYSTEM OF GRID A, NO BUILT IN TWIST (BIT)')
+ 1971 FORMAT(' *ERROR  1971: FIELD 9 (OFFT) OF ',A,1X,A,' IS "',A,'". IT MUST BE BLANK OR ONE OF GGG, BGG, GGO, BGO, GOG, BOG, GOO,',  &
+                    ' BOO.',/,14X,' THE BUILT IN TWIST (BIT) OF THE CBEAM IS NOT AVAILABLE')
 
  1972 FORMAT(' *ERROR  1972: CBEAM ',A,' HAS WARPING POINTS SA, SB. CROSS SECTION WARPING IS NOT IN THE BEAM ELEMENT')
 

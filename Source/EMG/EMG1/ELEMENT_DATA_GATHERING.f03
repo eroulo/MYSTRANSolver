@@ -264,6 +264,9 @@
                IF (BGRID(1) /= -1) THEN                    ! If grid not defined an error was set in subr GET_ELEM_AGRID_BGRID
 
                   ACID = GRID(BGRID(1),3)                  ! Global coord sys ID
+                  IF ((TYPE == 'BAR     ') .OR. (TYPE == 'BEAM    ')) THEN
+                     IF (MOD(EDAT(EPNTK+8),2) == 1) ACID = 0 ! OFFT = Bxx: the V vector is in the basic system
+                  ENDIF
                   IVVEC = -VVEC_FLAG
                   IF (ACID /= 0) THEN                      ! Need to transform V vector to basic coords
                      DO I=1,NCORD
@@ -809,6 +812,9 @@
                OFFDIS(2,1) = BAROFF(IROW,4)
                OFFDIS(2,2) = BAROFF(IROW,5)
                OFFDIS(2,3) = BAROFF(IROW,6)
+               IF (EDAT(EPNTK+8)/2 > 0) THEN               ! OFFT = xOx, xxO: offsets in the offset system. Put them in the global
+                  CALL OFFT_TO_GLOBAL                      ! systems of the grids, as the rest of the code expects
+               ENDIF
             ELSE
                EOFF(INT_ELEM_ID) = 'N'
             ENDIF
@@ -1090,6 +1096,78 @@
 ! ##################################################################################################################################
 
       CONTAINS
+
+! ##################################################################################################################################
+
+      SUBROUTINE OFFT_TO_GLOBAL
+
+! BAR, BEAM offsets given in the offset system (OFFT = xOx, xxO on the CBAR, CBEAM entry) are put in the global system of their grid.
+! The offset system has x from grid A to grid B, z along x cross v and y along z cross x.
+
+      IMPLICIT NONE
+
+      INTEGER(LONG)                   :: II, JJ, KK        ! DO loop indices
+      INTEGER(LONG)                   :: JCID              ! Internal coord sys ID
+      INTEGER(LONG)                   :: OCODE             ! OFFT code / 2: 1 = end A, 2 = end B, 3 = both in the offset system
+
+      REAL(DOUBLE)                    :: AX(3,3)           ! Columns are the offset system unit vectors in basic coords
+      REAL(DOUBLE)                    :: OB(3)             ! An offset in basic coords
+      REAL(DOUBLE)                    :: RLEN              ! A vector length
+      REAL(DOUBLE)                    :: TOG(3,3)          ! Matrix to transform a vector from global to basic coords
+      REAL(DOUBLE)                    :: VB(3)             ! V vector in basic coords
+
+! **********************************************************************************************************************************
+      IF ((VVEC_DEFINED /= 'Y') .OR. (BGRID(1) == -1) .OR. (BGRID(2) == -1)) RETURN       ! (errors were given for these)
+
+      DO JJ=1,3
+         AX(JJ,1) = XEB(2,JJ) - XEB(1,JJ)
+         VB(JJ)   = XEB(ELGP+1,JJ) - XEB(1,JJ)
+      ENDDO
+      RLEN = DSQRT(AX(1,1)*AX(1,1) + AX(2,1)*AX(2,1) + AX(3,1)*AX(3,1))
+      IF (RLEN <= ZERO) RETURN                             ! (zero length is an error given in subr ELMGM1)
+      DO JJ=1,3
+         AX(JJ,1) = AX(JJ,1)/RLEN
+      ENDDO
+      AX(1,3) = AX(2,1)*VB(3) - AX(3,1)*VB(2)
+      AX(2,3) = AX(3,1)*VB(1) - AX(1,1)*VB(3)
+      AX(3,3) = AX(1,1)*VB(2) - AX(2,1)*VB(1)
+      RLEN = DSQRT(AX(1,3)*AX(1,3) + AX(2,3)*AX(2,3) + AX(3,3)*AX(3,3))
+      IF (RLEN <= ZERO) RETURN                             ! (v parallel to the axis is an error given in subr ELMGM1)
+      DO JJ=1,3
+         AX(JJ,3) = AX(JJ,3)/RLEN
+      ENDDO
+      AX(1,2) = AX(2,3)*AX(3,1) - AX(3,3)*AX(2,1)
+      AX(2,2) = AX(3,3)*AX(1,1) - AX(1,3)*AX(3,1)
+      AX(3,2) = AX(1,3)*AX(2,1) - AX(2,3)*AX(1,1)
+
+      OCODE = EDAT(EPNTK+8)/2
+      DO II=1,2
+         IF (MOD(OCODE/II,2) == 1) THEN
+            DO JJ=1,3
+               OB(JJ) = AX(JJ,1)*OFFDIS(II,1) + AX(JJ,2)*OFFDIS(II,2) + AX(JJ,3)*OFFDIS(II,3)
+            ENDDO
+            IF (GRID(BGRID(II),3) /= 0) THEN               ! Basic to the global system of this grid
+               JCID = 0
+               DO KK=1,NCORD
+                  IF (GRID(BGRID(II),3) == CORD(KK,2)) THEN
+                     JCID = KK
+                     EXIT
+                  ENDIF
+               ENDDO
+               CALL GEN_T0L ( BGRID(II), JCID, THETAD, PHID, TOG )
+               DO JJ=1,3
+                  OFFDIS(II,JJ) = TOG(1,JJ)*OB(1) + TOG(2,JJ)*OB(2) + TOG(3,JJ)*OB(3)
+               ENDDO
+            ELSE
+               DO JJ=1,3
+                  OFFDIS(II,JJ) = OB(JJ)
+               ENDDO
+            ENDIF
+         ENDIF
+      ENDDO
+
+      END SUBROUTINE OFFT_TO_GLOBAL
+
 
 ! ##################################################################################################################################
 

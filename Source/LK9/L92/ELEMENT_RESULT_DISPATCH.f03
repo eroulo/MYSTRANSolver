@@ -60,6 +60,7 @@
       INTEGER(LONG), INTENT(IN)       :: JVEC              ! Solution vector number
       INTEGER(LONG), INTENT(INOUT)    :: OT4_EROW          ! Row number in OT4 file for elem related OTM descriptors
       INTEGER(LONG), PARAMETER        :: MERROR = 6        ! Number of error indicators used
+      INTEGER(LONG)                   :: OT4_EROW_BEAM(3)  ! OT4_EROW of the element forces, stresses and strains
       INTEGER(LONG)                   :: I,J               ! DO loop indices
       INTEGER(LONG)                   :: IERROR(MERROR)    ! Local error count
 
@@ -92,20 +93,23 @@
          CALL OFP3_ELFE_1D       ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OEF1X1, OEF1, OEF1X
          CALL OFP3_ELFE_2D       ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OEF1C, OEF1X1, OEF1, OEF1X
 !     ENDIF
+      OT4_EROW_BEAM(1) = OT4_EROW                          ! The rows of the BEAM elements follow those of the other elements
 
       OT4_EROW = 0
 !     IF (ANY_STRE_OUTPUT > 0) THEN
          CALL OFP3_STRE_PCOMP    ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OES1C
          CALL OFP3_STRE_NO_PCOMP ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OES1X1, OES1, OES1X,
 !     ENDIF
+      OT4_EROW_BEAM(2) = OT4_EROW
 
       OT4_EROW = 0
 !     IF (ANY_STRN_OUTPUT > 0) THEN
          CALL OFP3_STRN_PCOMP    ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OSTR1C
          CALL OFP3_STRN_NO_PCOMP ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OSTR1X, OSTR1
 !     ENDIF
+      OT4_EROW_BEAM(3) = OT4_EROW
 
-      CALL OFP3_BEAM ( JVEC )                              ! Forces, stresses and strains at the stations of the BEAM elements
+      CALL OFP3_BEAM ( JVEC, OT4_EROW_BEAM )                            ! Forces, stresses and strains at the stations of the BEAM elements
 
 ! **********************************************************************************************************************************
       DO I=1,MERROR

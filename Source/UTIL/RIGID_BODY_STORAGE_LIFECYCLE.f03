@@ -51,7 +51,7 @@
 
       USE TIMDAT, ONLY                :  TSEC
       USE CONSTANTS_1, ONLY           :  ZERO, ONEPP6
-      USE MODEL_STUF, ONLY            :  ELGP, ELOUT, ELMTYP, ETYPE, METYPE, NELGP, TYPE
+      USE MODEL_STUF, ONLY            :  EDAT, ELGP, ELOUT, ELMTYP, EPNT, ETYPE, METYPE, NELGP, RPBEAM, TYPE
       USE CC_OUTPUT_DESCRIBERS, ONLY  :  STRN_LOC, STRE_LOC
       USE OUTPUT4_MATRICES, ONLY      :  OTM_ELFE, OTM_ELFN, OTM_STRE, OTM_STRN, TXT_ELFE, TXT_ELFN, TXT_STRE, TXT_STRN
       USE PARAMS, ONLY                :  OTMSKIP
@@ -135,6 +135,15 @@
                      IF (ELOUT_ELFE > 0) THEN
                         NROWS_MAT = NROWS_MAT + 8
                         NROWS_TXT = NROWS_TXT + 8 + OTMSKIP
+                     ENDIF
+                  ENDIF
+
+               ELSE IF (ETYPE(J)(1:4) == 'BEAM') THEN        ! 6 forces at each output station (see subr OFP3_BEAM)
+                  IF (ETYPE(J) == ELMTYP(I)) THEN
+                     ELOUT_ELFE = IAND(ELOUT(J,1),IBIT(ELOUT_ELFE_BIT))
+                     IF (ELOUT_ELFE > 0) THEN
+                        NROWS_MAT = NROWS_MAT + 6*BEAM_NUM_OUTPUT_STATIONS(J)
+                        NROWS_TXT = NROWS_TXT + 6*BEAM_NUM_OUTPUT_STATIONS(J) + OTMSKIP
                      ENDIF
                   ENDIF
 
@@ -301,6 +310,9 @@
                      ELSE IF (TYPE == 'BAR     ') THEN
                         NROWS_MAT = NROWS_MAT + 18
                         NROWS_TXT = NROWS_TXT + 18 + OTMSKIP
+                     ELSE IF (TYPE == 'BEAM    ') THEN       ! 4 stresses at each output station (see subr OFP3_BEAM)
+                        NROWS_MAT = NROWS_MAT + 4*BEAM_NUM_OUTPUT_STATIONS(J)
+                        NROWS_TXT = NROWS_TXT + 4*BEAM_NUM_OUTPUT_STATIONS(J) + OTMSKIP
                      ELSE IF (TYPE(1:5) == 'QUAD4') THEN
                         IF ((STRE_LOC == 'CORNER  ') .OR. (STRE_LOC == 'GAUSS   ')) THEN
                            NROWS_MAT = NROWS_MAT + 100     ! 10 stresses each for -Z1, Z1 mult by 5 (CENTER + 4 grids)
@@ -390,7 +402,10 @@
                IF (ETYPE(J) == ELMTYP(I)) THEN
                   ELOUT_STRN = IAND(ELOUT(J,1),IBIT(ELOUT_STRN_BIT))
                   IF (ELOUT_STRN > 0) THEN
-                     IF      (TYPE(1:5) == 'QUAD4') THEN
+                     IF      (TYPE == 'BEAM    ') THEN       ! 4 strains at each output station (see subr OFP3_BEAM)
+                        NROWS_MAT = NROWS_MAT + 4*BEAM_NUM_OUTPUT_STATIONS(J)
+                        NROWS_TXT = NROWS_TXT + 4*BEAM_NUM_OUTPUT_STATIONS(J) + OTMSKIP
+                     ELSE IF (TYPE(1:5) == 'QUAD4') THEN
                         IF ((STRN_LOC == 'CORNER  ') .OR. (STRN_LOC == 'GAUSS   ')) THEN
                            NROWS_MAT = NROWS_MAT + 100     ! 10 strains each for -Z1, Z1 mult by 5 (CENTER + 4 grids)
                            NROWS_TXT = NROWS_TXT + 100 + OTMSKIP
@@ -502,6 +517,24 @@
                     ,/,14X,' ALLOCATION STAT = ',I8)
 
 ! **********************************************************************************************************************************
+
+      CONTAINS
+
+         FUNCTION BEAM_NUM_OUTPUT_STATIONS ( INT_ELEM_ID ) RESULT ( NUM )
+
+! Number of stations of BEAM element INT_ELEM_ID that have output (SO = YES; see the description of array RPBEAM in MODEL_STUF)
+
+         INTEGER(LONG), INTENT(IN)    :: INT_ELEM_ID
+         INTEGER(LONG)                :: NUM
+         INTEGER(LONG)                :: IPID, ISTA
+
+         NUM  = 0
+         IPID = EDAT(EPNT(INT_ELEM_ID)+1)
+         DO ISTA=1,NINT(RPBEAM(IPID,17))
+            IF (NINT(RPBEAM(IPID,17+16*ISTA)) /= 0) NUM = NUM + 1
+         ENDDO
+
+         END FUNCTION BEAM_NUM_OUTPUT_STATIONS
 
       END SUBROUTINE ALLOCATE_CB_ELM_OTM
 

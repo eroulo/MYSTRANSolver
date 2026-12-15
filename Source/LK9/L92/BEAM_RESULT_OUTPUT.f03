@@ -60,14 +60,15 @@
 
 ! ##################################################################################################################################
 
-      SUBROUTINE OFP3_BEAM ( JVEC )
+      SUBROUTINE OFP3_BEAM ( JVEC, OT4_EROW )
 
       USE PENTIUM_II_KIND, ONLY       :  BYTE, LONG, DOUBLE
       USE IOUNT1, ONLY                :  WRT_BUG, ERR, F06, OP2
       USE SCONTR, ONLY                :  BLNK_SUB_NAM, ELOUT_ELFE_BIT, ELOUT_STRE_BIT, ELOUT_STRN_BIT, IBIT, INT_EIG_NUM,          &
-                                         INT_SC_NUM, MBUG, MPBEAM_STA, NELE, SOL_NAME, WARN_ERR
+                                         INT_SC_NUM, MBUG, MPBEAM_STA, NELE, SOL_NAME
       USE CONSTANTS_1, ONLY           :  ZERO, ONE
-      USE PARAMS, ONLY                :  POST, SUPWARN
+      USE PARAMS, ONLY                :  OTMSKIP, POST
+      USE OUTPUT4_MATRICES, ONLY      :  OTM_ELFE, OTM_STRE, OTM_STRN, TXT_ELFE, TXT_STRE, TXT_STRN
       USE EIGEN_MATRICES_1, ONLY      :  EIGEN_VAL
       USE NONLINEAR_PARAMS, ONLY      :  LOAD_ISTEP
       USE MODEL_STUF, ONLY            :  AGRID, EDAT, EID, ELEM_LEN_AB, ELOUT, EMAT, EPNT, EPROP, ETYPE, LABEL,                    &
@@ -87,6 +88,9 @@
 
       IMPLICIT NONE
 
+      CHARACTER(20*BYTE)              :: ITEM              ! Description of a row of an OTM
+      CHARACTER( 3*BYTE), PARAMETER   :: OTM_ITEM(6,2) = RESHAPE( (/ 'M1 ', 'M2 ', 'V1 ', 'V2 ', 'FX ', 'T  ',                    &
+                                                                     'SXC', 'SXD', 'SXE', 'SXF', '   ', '   ' /), (/ 6, 2 /) )
       INTEGER(LONG), PARAMETER        :: MSTA = MPBEAM_STA   ! Max number of stations (the OP2 records always have 11)
 
       CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME = 'OFP3_BEAM'
@@ -96,6 +100,7 @@
       CHARACTER(LEN=128)              :: TITLEI, STITLEI, LABELI
 
       INTEGER(LONG), INTENT(IN)       :: JVEC              ! Solution vector number
+      INTEGER(LONG), INTENT(INOUT)    :: OT4_EROW(3)       ! Row numbers of the OTM's of the element forces, stresses and strains
       INTEGER(LONG)                   :: ANALYSIS_CODE     ! OP2: static/modal/etc.
       INTEGER(LONG)                   :: BIT(3)            ! Bits in ELOUT of the 3 kinds of output
       INTEGER(LONG)                   :: DEVICE_CODE = 1   ! OP2: PLOT
@@ -106,6 +111,7 @@
       INTEGER(LONG)                   :: ITABLE            ! OP2 subtable number
       INTEGER(LONG)                   :: KIND              ! 1: forces, 2: stresses, 3: strains
       INTEGER(LONG)                   :: NLD               ! Number of span loads of an element
+      INTEGER(LONG), PARAMETER        :: NOTM(3) = (/ 6, 4, 4 /)   ! OTM rows per output station for the 3 kinds of output
       INTEGER(LONG)                   :: NREQ              ! Number of BEAM elements with a request for this kind of output
       INTEGER(LONG)                   :: NSTA              ! Number of stations of the PBEAM
       INTEGER(LONG)                   :: NUM               ! Counter of elements
@@ -162,15 +168,6 @@ kinds:DO KIND=1,3
             ENDIF
          ENDDO
          IF (NREQ == 0) CYCLE kinds
-
-         IF (SOL_NAME(1:12) == 'GEN CB MODEL') THEN        ! No OTM's for the BEAM element
-            IF (JVEC == 1) THEN
-               WARN_ERR = WARN_ERR + 1
-               WRITE(ERR,9801)
-               IF (SUPWARN == 'N') WRITE(F06,9801)
-            ENDIF
-            RETURN
-         ENDIF
 
          ALLOCATE ( EIDS(NREQ), GRD(MSTA,NREQ), NOUT(NREQ), VAL(9,MSTA,NREQ), MSP(2,MSTA,NREQ) )
          VAL = ZERO
@@ -275,6 +272,39 @@ elems:   DO J=1,NELE
          ENDDO elems
 
          VAL = VAL + ZERO                                  ! (no negative zeros in the output)
+
+! Craig-Bampton model generation: rows of the output transformation matrices (JVEC is the column), after those of the other
+! elements: the 6 forces, or the 4 stresses or strains at the recovery points, at each output station
+
+         IF (SOL_NAME(1:12) == 'GEN CB MODEL') THEN
+            DO I=1,NUM
+               DO L=1,NOUT(I)
+                  DO K=1,NOTM(KIND)
+                     OT4_EROW(KIND) = OT4_EROW(KIND) + 1
+                     M = OT4_EROW(KIND)
+                     WRITE(ITEM,'(A,F5.3)') OTM_ITEM(K,MIN(KIND,2))//' X/XB=', VAL(1,L,I)
+                     IF (KIND == 1) THEN
+                        OTM_ELFE(M,JVEC) = VAL(1+K,L,I)
+                        IF (JVEC == 1) WRITE(TXT_ELFE(M),9192) M, 'Element engineering force      ', 'BEAM    ', EIDS(I), ITEM
+                     ELSE IF (KIND == 2) THEN
+                        OTM_STRE(M,JVEC) = VAL(1+K,L,I)
+                        IF (JVEC == 1) WRITE(TXT_STRE(M),9192) M, 'Element stress                 ', 'BEAM    ', EIDS(I), ITEM
+                     ELSE
+                        OTM_STRN(M,JVEC) = VAL(1+K,L,I)
+                        IF (JVEC == 1) WRITE(TXT_STRN(M),9192) M, 'Element strain                 ', 'BEAM    ', EIDS(I), ITEM
+                     ENDIF
+                  ENDDO
+               ENDDO
+               IF (JVEC == 1) THEN                         ! OTMSKIP blank separator lines, as for the other elements
+                  DO K=1,OTMSKIP
+                     OT4_EROW(KIND) = OT4_EROW(KIND) + 1
+                     IF (KIND == 1) WRITE(TXT_ELFE(OT4_EROW(KIND)),9199)
+                     IF (KIND == 2) WRITE(TXT_STRE(OT4_EROW(KIND)),9199)
+                     IF (KIND == 3) WRITE(TXT_STRN(OT4_EROW(KIND)),9199)
+                  ENDDO
+               ENDIF
+            ENDDO
+         ENDIF
 
 ! Subcase data for the headers (as in the other subr's that write element output)
 
@@ -414,7 +444,9 @@ elems:   DO J=1,NELE
              20X,'Stat Dist/',/,                                                                                                   &
              3X,'Element-ID  Grid   Length    SXC           SXD           SXE           SXF           S-Max         S-Min')
 
- 9801 FORMAT(' *WARNING    : ELEMENT FORCE, STRESS AND STRAIN OUTPUT TRANSFORMATION MATRICES ARE NOT AVAILABLE FOR THE BEAM ELEMENT')
+ 9192 FORMAT(I8,1X,A,A8,I8,4X,A20)
+
+ 9199 FORMAT(' ')
 
 ! **********************************************************************************************************************************
 

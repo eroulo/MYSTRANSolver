@@ -1571,16 +1571,20 @@
 !  1) ME        = element mass matrix                  , if OPT(1) = 'Y'
 !  2) PTE       = element thermal load vectors         , if OPT(2) = 'Y'
 !  3) KE        = element linear stiffness matrix      , always (PTE and the pin flag transformation are generated from it)
+!  4) KED       = element differential stiffness matrix, if OPT(6) = 'Y'
 
 ! All matrices are in local element coordinates at the 2 ends of the element (the shear centres, after the grid offsets).
 
       USE PENTIUM_II_KIND, ONLY       :  BYTE, LONG, DOUBLE
       USE IOUNT1, ONLY                :  ERR, F06
       USE SCONTR, ONLY                :  BLNK_SUB_NAM, FATAL_ERR, MPBEAM_STA, NTSUB, SOL_NAME
-      USE CONSTANTS_1, ONLY           :  ZERO, ONE, TWO, THREE, SIX
-      USE PARAMS, ONLY                :  COUPMASS
-      USE MODEL_STUF, ONLY            :  DOFPIN, DT, EID, EPROP, KE, ME, NUM_EMG_FATAL_ERRS, PTE
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE, TWO, THREE, FOUR, FIVE, SIX, TEN
+      USE PARAMS, ONLY                :  COUPMASS, ART_KED, ART_ROT_KED, ART_TRAN_KED
+      USE NONLINEAR_PARAMS, ONLY      :  LOAD_ISTEP
+      USE MODEL_STUF, ONLY            :  DOFPIN, DT, EID, ELDOF, EPROP, KE, KED, ME, NUM_EMG_FATAL_ERRS, PEL, PTE
       USE BEAM_ELEMENT_KERNEL, ONLY   :  BEAM_MASS, BEAM_STIFFNESS
+      USE RESULT_COORDINATES, ONLY    :  ELMDIS
+      USE ELEMENT_RECOVERY_SUPPORT, ONLY:  CALC_ELEM_NODE_FORCES
 
       IMPLICIT NONE
 
@@ -1607,6 +1611,11 @@
       REAL(DOUBLE)                    :: SEC(7,MPBEAM_STA) ! X/XB, A, I1, I2, I12, J, NSM at the stations
       REAL(DOUBLE)                    :: TPIN(12,12)       ! Pin flag transformation
       REAL(DOUBLE)                    :: TPRIME(5)         ! Average temperature rise and the 4 thermal gradients
+      REAL(DOUBLE)                    :: N1M, N2M          ! Mean N1, N2
+      REAL(DOUBLE)                    :: FX, V1, V2        ! Axial force and shears of the element
+      REAL(DOUBLE)                    :: KDN(12,12)        ! Differential stiffness matrix
+      REAL(DOUBLE)                    :: M1A, M1B, M2A, M2B! Bending moments about the neutral axis at the 2 ends
+      REAL(DOUBLE)                    :: R2                ! Polar radius of gyration about the shear centre, squared
 
 ! **********************************************************************************************************************************
 ! Section data at the stations from EPROP (see the description of array RPBEAM in module MODEL_STUF)
@@ -1705,6 +1714,115 @@
             ENDDO
          ENDDO
 
+      ENDIF
+
+! **********************************************************************************************************************************
+! Differential stiffness matrix, in the displacements of the element axis (the shear centres). The axial force acts on the neutral
+! axis, at (N1,N2) from the element axis, whose displacements are v - N2*phi and w + N1*phi (phi = twist), so that the work of Fx is
+
+!       Fx/2 * integral of [ (v' - N2*phi')**2 + (w' + N1*phi')**2 + (I1 + I2)/A * phi'**2 ] dx
+
+! With cubic v, w and linear phi this gives the terms of the BAR element (see subr BAR1, also for the terms of the bending moments,
+! here taken about the neutral axis), the polar radius of gyration about the shear centre, and terms Fx*N/L that couple the
+! transverse displacements to the twist. N1, N2 and (I1 + I2)/A of a tapered element are the means over the length.
+
+      IF ((OPT(6) == 'Y') .AND. (LOAD_ISTEP > 1)) THEN
+
+         CALL ELMDIS
+         CALL CALC_ELEM_NODE_FORCES
+         FX  = -PEL(1)
+         V1  = -PEL(2)
+         V2  = -PEL(3)
+         M1A = -PEL(6)            + EPROP(13)*FX
+         M2A =  PEL(5)            + EPROP(14)*FX
+         M1B = -PEL(6) + PEL(2)*L + EPROP(15)*FX
+         M2B =  PEL(5) + PEL(3)*L + EPROP(16)*FX
+
+         R2 = ZERO
+         DO I=2,NSTA
+            R2 = R2 + (SEC(1,I) - SEC(1,I-1))*((SEC(3,I) + SEC(4,I))/SEC(2,I) + (SEC(3,I-1) + SEC(4,I-1))/SEC(2,I-1))/TWO
+         ENDDO
+         N1M = (EPROP(13) + EPROP(15))/TWO
+         N2M = (EPROP(14) + EPROP(16))/TWO
+         R2  = R2 + N1M*N1M + N2M*N2M
+
+         KDN = ZERO
+
+         KDN( 2, 2) =  (SIX/FIVE)*FX/L
+         KDN( 2, 4) =  M2A/L - N2M*FX/L
+         KDN( 2, 6) =  FX/TEN
+         KDN( 2, 8) = -KDN( 2, 2)
+         KDN( 2,10) = -M2B/L + N2M*FX/L
+         KDN( 2,12) =  KDN( 2, 6)
+
+         KDN( 3, 3) =  KDN( 2, 2)
+         KDN( 3, 4) = -M1A/L + N1M*FX/L
+         KDN( 3, 5) = -KDN( 2, 6)
+         KDN( 3, 9) = -KDN( 2, 2)
+         KDN( 3,10) =  M1B/L - N1M*FX/L
+         KDN( 3,11) = -KDN( 2, 6)
+
+         KDN( 4, 4) =  R2*FX/L
+         KDN( 4, 5) = -V1*L/SIX + M1A/TWO
+         KDN( 4, 6) = -V2*L/SIX + M2A/TWO
+         KDN( 4, 8) = -M2A/L + N2M*FX/L
+         KDN( 4, 9) =  M1A/L - N1M*FX/L
+         KDN( 4,10) = -KDN( 4, 4)
+         KDN( 4,11) =  V1*L/SIX
+         KDN( 4,12) =  V2*L/SIX
+
+         KDN( 5, 5) =  FOUR*FX*L/(THREE*TEN)
+         KDN( 5, 9) =  KDN( 2, 6)
+         KDN( 5,10) =  V1*L/SIX
+         KDN( 5,11) = -FX*L/(THREE*TEN)
+
+         KDN( 6, 6) =  KDN( 5, 5)
+         KDN( 6, 8) = -KDN( 2, 6)
+         KDN( 6,10) =  V2*L/SIX
+         KDN( 6,12) =  KDN( 5,11)
+
+         KDN( 8, 8) =  KDN( 2, 2)
+         KDN( 8,10) =  M2B/L - N2M*FX/L
+         KDN( 8,12) = -KDN( 2, 6)
+
+         KDN( 9, 9) =  KDN( 2, 2)
+         KDN( 9,10) = -M1B/L + N1M*FX/L
+         KDN( 9,11) =  KDN( 2, 6)
+
+         KDN(10,10) =  KDN( 4, 4)
+         KDN(10,11) = -V1*L/SIX - M1B/TWO
+         KDN(10,12) = -V2*L/SIX - M2B/TWO
+
+         KDN(11,11) =  KDN( 5, 5)
+         KDN(12,12) =  KDN( 5, 5)
+
+         DO I=2,12
+            DO J=1,I-1
+               KDN(I,J) = KDN(J,I)
+            ENDDO
+         ENDDO
+
+         KED(1:12,1:12) = KDN
+
+         IF (ART_KED == 'Y') THEN
+            KED( 1, 1) = KED( 1, 1) + ART_TRAN_KED
+            KED( 4, 4) = KED( 4, 4) + ART_ROT_KED
+            KED( 7, 7) = KED( 7, 7) + ART_TRAN_KED
+            KED(10,10) = KED(10,10) + ART_ROT_KED
+         ENDIF
+
+         IF (NUM_PFLAG_DOFS /= 0) THEN                     ! The same pin flag condensation as for KE
+            CALL APPLY_PINFLG ( TPIN, KED(1:12,1:12), 12 )
+         ENDIF
+
+      ENDIF
+
+      IF ((SOL_NAME(1:8) == 'DIFFEREN') .OR. (SOL_NAME(1:8) == 'NLSTATIC')) THEN
+         DO I=1,ELDOF
+            DO J=1,ELDOF
+               KE(I,J) = KE(I,J) + KED(I,J)
+            ENDDO
+         ENDDO
       ENDIF
 
       RETURN

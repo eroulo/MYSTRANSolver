@@ -823,7 +823,7 @@ bdf:  DO
       !  If they want to continue put DEBUG 201 w/val /= 0 entry in the BDF
 
       IF ((SOL_NAME(1:8) == 'DIFFEREN') .OR. (SOL_NAME(1:8) == 'BUCKLING')) THEN
-         IF((NCSHEAR   > 0)) THEN
+         IF((NCSHEAR   > 0) .OR. (NCBEAM > 0)) THEN         ! (the BEAM element has no differential stiffness matrix)
             MESSAG1= ' *WARNING: BUCKLING and DIFFERN SOL are only coded for the BAR, HEXA, PENTA, TETRA, TRIA, and QUAD elements'
             MESSAG2= '           Either remove all other elements or include a Bulk Data entry: DEBUG   201, with value /= 0'
             IF (DEBUG(201) == 0) THEN

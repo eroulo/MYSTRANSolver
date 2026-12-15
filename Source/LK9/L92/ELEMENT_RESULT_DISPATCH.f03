@@ -48,6 +48,7 @@
 
       USE ELEMENT_RESULT_OUTPUT, ONLY: OFP3_ELFN, OFP3_ELFE_1D, OFP3_ELFE_2D, OFP3_STRE_NO_PCOMP, OFP3_STRN_NO_PCOMP
       USE COMPOSITE_RESULT_OUTPUT, ONLY:  OFP3_STRE_PCOMP, OFP3_STRN_PCOMP
+      USE BEAM_RESULT_OUTPUT, ONLY    :  OFP3_BEAM
       USE FILE_LIFECYCLE, ONLY   :  OUTA_HERE
 
       IMPLICIT NONE
@@ -103,6 +104,8 @@
          CALL OFP3_STRN_PCOMP    ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OSTR1C
          CALL OFP3_STRN_NO_PCOMP ( JVEC, FEMAP_SET_ID, ITE, OT4_EROW )  ! OSTR1X, OSTR1
 !     ENDIF
+
+      CALL OFP3_BEAM ( JVEC )                              ! Forces, stresses and strains at the stations of the BEAM elements
 
 ! **********************************************************************************************************************************
       DO I=1,MERROR

@@ -1559,7 +1559,7 @@ elems_1: DO J = 1,NELE
          DO J=1,NELE
             CALL IS_ELEM_PCOMP_PROPS ( J )
             IF (PCOMP_PROPS == 'N') THEN
-               IF (ETYPE(J) == ELMTYP(I)) THEN
+               IF ((ETYPE(J) == ELMTYP(I)) .AND. (ETYPE(J) /= 'BEAM    ')) THEN   ! (BEAM stresses: subr OFP3_BEAM)
                   IF ((STRE_LOC == 'CORNER  ') .OR.                                                                                &
                       (STRE_LOC == 'GAUSS   ') .OR.                                                                                &
                       (ETYPE(J)(1:4) == 'HEXA') .OR.                                                                               &

@@ -650,51 +650,18 @@
 !             ( 1) Col  1: Property ID
 !             ( 2) Col  2: Material ID
 
-!  RPBEAM = Array of real data from PBEAM Bulk Data entries. Each row is for one PBEAM entry read in B.D. and contains:
-!             ( 1) Col  1: Cross sectional area, A       : end A          , (parent        entry, field 4)
-!             ( 2) Col  2: Area moment of inertia 1, I1  :   "            , (parent        entry, field 5)
-!             ( 3) Col  3: Area moment of inertia 2, I2  :   "            , (parent        entry, field 6)
-!             ( 4) Col  4: Area MOI, I12                 :   "            , (parent        entry, field 7)
-!             ( 5) Col  5: Torsion constant, J           :   "            , (parent        entry, field 8)
-!             ( 6) Col  6: Non structural mass, NSM      :   "            , (parent        entry, field 9)
-!             ( 7) Col  7: Stress coefficient            :   "            , (mandatory 2nd entry, field 2) (since 3rd is mandatory)
-!             ( 8) Col  8: Stress coefficient            :   "            , (mandatory 2nd entry, field 3)
-!             ( 9) Col  9: Stress coefficient            :   "            , (mandatory 2nd entry, field 4)
-!             (10) Col 10: Stress coefficient            :   "            , (mandatory 2nd entry, field 5)
-!             (11) Col 11: Stress coefficient            :   "            , (mandatory 2nd entry, field 6)
-!             (12) Col 12: Stress coefficient            :   "            , (mandatory 2nd entry, field 7)
-!             (13) Col 13: Stress coefficient            :   "            , (mandatory 2nd entry, field 8)
-!             (14) Col 14: Stress coefficient            :   "            , (mandatory 2nd entry, field 9)
-!             (15) Col  1: Cross sectional area, A       : end B          , (mandatory 3rd entry, field 4)
-!             (16) Col  2: Area moment of inertia 1, I1  :   "            , (mandatory 3rd entry, field 5)
-!             (17) Col  3: Area moment of inertia 2, I2  :   "            , (mandatory 3rd entry, field 6)
-!             (18) Col  4: Area MOI, I12                 :   "            , (mandatory 3rd entry, field 7)
-!             (19) Col  5: Torsion constant, J           :   "            , (mandatory 3rd entry, field 8)
-!             (20) Col  6: Non structural mass, NSM      :   "            , (mandatory 3rd entry, field 9)
-!             (21) Col  7: Stress coefficient            :   "            , (optional  4th entry, field 2)
-!             (22) Col  8: Stress coefficient            :   "            , (optional  4th entry, field 3)
-!             (23) Col  9: Stress coefficient            :   "            , (optional  4th entry, field 4)
-!             (24) Col 10: Stress coefficient            :   "            , (optional  4th entry, field 5)
-!             (25) Col 11: Stress coefficient            :   "            , (optional  4th entry, field 6)
-!             (26) Col 12: Stress coefficient            :   "            , (optional  4th entry, field 7)
-!             (27) Col 13: Stress coefficient            :   "            , (optional  4th entry, field 8)
-!             (28) Col 14: Stress coefficient            :   "            , (optional  4th entry, field 9)
-!             (29) Col 29: Shear factor for plane 1, K1                   , (optional  5th entry, field 2)
-!             (30) Col 30: Shear factor for plane 2, K2                   , (optional  5th entry, field 3)
-!             (31) Col 31: Shear relief coeff due to taper for plane 1, S1, (optional  5th entry, field 4)
-!             (32) Col 32: Shear relief coeff due to taper for plane 2, S2, (optional  5th entry, field 5)
-!             (33) Col 33: NSM MOI/length about NSM C.G. at end A, NSI(A) , (optional  5th entry, field 6)
-!             (34) Col 34: NSM MOI/length about NSM C.G. at end B, NSI(B) , (optional  5th entry, field 7)
-!             (35) Col 35: Warping coefficient for end A, CW(A)           , (optional  5th entry, field 8)
-!             (36) Col 36: Warping coefficient for end B, CW(B)           , (optional  5th entry, field 9)
-!             (37) Col 37: y coord of C.G. of NSM at end A, M1(A)         , (optional  6th entry, field 2)
-!             (38) Col 38: z coord of C.G. of NSM at end A, M2(A)         , (optional  6th entry, field 3)
-!             (39) Col 39: y coord of C.G. of NSM at end B, M1(B)         , (optional  6th entry, field 4)
-!             (40) Col 40: z coord of C.G. of NSM at end B, M2(B)         , (optional  6th entry, field 5)
-!             (41) Col 41: y coord of neutral axis for end A, N1(A)       , (optional  6th entry, field 6)
-!             (42) Col 42: z coord of neutral axis for end A, N2(A)       , (optional  6th entry, field 7)
-!             (43) Col 43: y coord of neutral axis for end B, N1(B)       , (optional  6th entry, field 8)
-!             (44) Col 44: z coord of neutral axis for end B, N2(B)       , (optional  6th entry, field 9)
+!  RPBEAM = Array of real data from PBEAM Bulk Data entries, completed by subr PBEAM_STORE (defaults applied, blank fields of the
+!           stations interpolated, stations in ascending order of X/XB). Each row is for one PBEAM entry and contains:
+!             Col  1- 4: Shear factors K1, K2 and shear relief coefficients S1, S2
+!             Col  5- 8: NSI(A), NSI(B) (nonstructural mass moment of inertia per length), CW(A), CW(B) (warping coeff, not used)
+!             Col  9-12: M1(A), M2(A), M1(B), M2(B): y, z coords of the nonstructural mass, from the shear centre
+!             Col 13-16: N1(A), N2(A), N1(B), N2(B): y, z coords of the neutral axis      , from the shear centre
+!             Col    17: Number of stations NSTA (2 to MPBEAM_STA). Station 1 is end A, station NSTA is end B
+!           then, for station i = 1,...,NSTA, with K = 17 + 16*(i-1):
+!             Col K+ 1     : X/XB (0. at end A, 1. at end B)
+!             Col K+ 2 to 7: A, I1, I2, I12, J, NSM
+!             Col K+ 8 to15: C1, C2, D1, D2, E1, E2, F1, F2: y, z coords of the 4 stress recovery points
+!             Col K+16     : 1. if forces and stresses are output at the station (SO = YES or YESA), 0. if not (SO = NO)
 
 !  PBUSH  = Array of integer data from PBUSH Bulk Data entries
 !             ( 1) Col  1: PID          Prop ID

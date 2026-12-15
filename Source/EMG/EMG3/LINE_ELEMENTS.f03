@@ -122,6 +122,8 @@
 
       ELSE IF (TYPE == 'BEAM    ') THEN
 
+         FCONV(1) = EPROP(19)                              ! Cross-sectional area at end A (see array RPBEAM in MODEL_STUF)
+
       ENDIF
 
 ! Need to set some values for materials here since subr for material properties not called for these 1D elements
@@ -139,7 +141,7 @@
 ! **********************************************************************************************************************************
 ! Generate the mass matrix for this element (array was initialized in subr EMG).
 
-      IF (OPT(1) == 'Y') THEN
+      IF ((OPT(1) == 'Y') .AND. (TYPE /= 'BEAM    ')) THEN   ! (subr BEAM1 generates the mass matrix of the BEAM)
          M0 = (RHO*AREA + NSM)*(ELEM_LEN_AB)/TWO
          ME(1,1) = M0
          ME(2,2) = M0
@@ -174,11 +176,13 @@
 
             CALL ROD1 ( OPT, ELEM_LEN_AB, AREA, JTOR, ZS(1), E, G, ALPHA, TREF )
 
-         ELSE IF (TYPE == 'BEAM    ') THEN                 ! General beam
-
-            CALL BEAM
-
          ENDIF
+
+      ENDIF
+
+      IF (TYPE == 'BEAM    ') THEN                         ! General beam (also called when only ME is requested)
+
+         CALL BEAM1 ( OPT, ELEM_LEN_AB, E, G, RHO, ALPHA, TREF )
 
       ENDIF
 
@@ -1559,37 +1563,158 @@
       END SUBROUTINE BART
 
 
-      SUBROUTINE BEAM
+      SUBROUTINE BEAM1 ( OPT, L, E, G, RHO, ALPHA, TREF )
+
+! Calculates, for the CBEAM element (tapered Timoshenko beam with the element axis along the shear centres; see module
+! BEAM_ELEMENT_KERNEL for the formulation):
+
+!  1) ME        = element mass matrix                  , if OPT(1) = 'Y'
+!  2) PTE       = element thermal load vectors         , if OPT(2) = 'Y'
+!  3) KE        = element linear stiffness matrix      , always (PTE and the pin flag transformation are generated from it)
+
+! All matrices are in local element coordinates at the 2 ends of the element (the shear centres, after the grid offsets).
 
       USE PENTIUM_II_KIND, ONLY       :  BYTE, LONG, DOUBLE
-      USE IOUNT1, ONLY                :  WRT_ERR, ERR, F06
-      USE SCONTR, ONLY                :  FATAL_ERR, BLNK_SUB_NAM
-      USE TIMDAT, ONLY                :  TSEC
-      USE MODEL_STUF, ONLY            :  NUM_EMG_FATAL_ERRS
+      USE IOUNT1, ONLY                :  ERR, F06
+      USE SCONTR, ONLY                :  BLNK_SUB_NAM, FATAL_ERR, MPBEAM_STA, NTSUB, SOL_NAME
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE, TWO, THREE, SIX
+      USE PARAMS, ONLY                :  COUPMASS
+      USE MODEL_STUF, ONLY            :  DOFPIN, DT, EID, EPROP, KE, ME, NUM_EMG_FATAL_ERRS, PTE
+      USE BEAM_ELEMENT_KERNEL, ONLY   :  BEAM_MASS, BEAM_STIFFNESS
 
       IMPLICIT NONE
 
-      CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME = 'BEAM'
+      CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME = 'BEAM1'
+      CHARACTER(1*BYTE), INTENT(IN)   :: OPT(6)            ! 'Y'/'N' flags for whether to calc certain elem matrices
 
+      INTEGER(LONG)                   :: I,J               ! DO loop indices
+      INTEGER(LONG)                   :: IERR              ! Error indicator from subr BEAM_STIFFNESS
+      INTEGER(LONG)                   :: NSTA              ! Number of stations of the PBEAM
+      INTEGER(LONG)                   :: NUM_PFLAG_DOFS    ! The number of pin flagged DOF's for this element
 
+      LOGICAL                         :: COUPLED           ! True for the consistent mass matrix
+      LOGICAL                         :: ROTARY            ! True if the bending rotary inertias are in the mass matrix
 
+      REAL(DOUBLE) , INTENT(IN)       :: ALPHA             ! Coefficient of thermal expansion
+      REAL(DOUBLE) , INTENT(IN)       :: E                 ! Youngs modulus
+      REAL(DOUBLE) , INTENT(IN)       :: G                 ! Shear modulus
+      REAL(DOUBLE) , INTENT(IN)       :: L                 ! Elem length
+      REAL(DOUBLE) , INTENT(IN)       :: RHO               ! Mass density
+      REAL(DOUBLE) , INTENT(IN)       :: TREF              ! Element reference temperature
+      REAL(DOUBLE)                    :: ABAR(6,5)         ! Displ's of end A per unit of the 5 thermal quantities, end B fixed
+      REAL(DOUBLE)                    :: K12(12,12)        ! Stiffness or mass matrix from the kernel
+      REAL(DOUBLE)                    :: PT(12,5)          ! Thermal loads per unit of the 5 thermal quantities
+      REAL(DOUBLE)                    :: SEC(7,MPBEAM_STA) ! X/XB, A, I1, I2, I12, J, NSM at the stations
+      REAL(DOUBLE)                    :: TPIN(12,12)       ! Pin flag transformation
+      REAL(DOUBLE)                    :: TPRIME(5)         ! Average temperature rise and the 4 thermal gradients
 
 ! **********************************************************************************************************************************
-      FATAL_ERR = FATAL_ERR + 1
-      NUM_EMG_FATAL_ERRS = NUM_EMG_FATAL_ERRS + 1
-      WRITE(ERR,1)
-      WRITE(F06,1)
+! Section data at the stations from EPROP (see the description of array RPBEAM in module MODEL_STUF)
 
+      NSTA = NINT(EPROP(17))
+      DO I=1,NSTA
+         DO J=1,7
+            SEC(J,I) = EPROP(17 + 16*(I-1) + J)
+         ENDDO
+      ENDDO
 
+! Linear stiffness matrix
+
+      CALL BEAM_STIFFNESS ( NSTA, SEC(:,1:NSTA), L, E, G, EPROP(1), EPROP(2), EPROP(3), EPROP(4), EPROP(13:16), K12, IERR )
+      IF (IERR /= 0) THEN
+         FATAL_ERR = FATAL_ERR + 1
+         NUM_EMG_FATAL_ERRS = NUM_EMG_FATAL_ERRS + 1
+         WRITE(ERR,1970) EID
+         WRITE(F06,1970) EID
+         RETURN
+      ENDIF
+
+      DO I=1,12
+         DO J=1,12
+            KE(I,J) = K12(I,J)
+         ENDDO
+      ENDDO
+
+! Pin flags: TPIN is generated from the linear KE and applied to KE
+
+      NUM_PFLAG_DOFS = 0
+      DO I=1,12
+         IF (DOFPIN(I) > 0) THEN
+            NUM_PFLAG_DOFS = NUM_PFLAG_DOFS + 1
+         ENDIF
+      ENDDO
+      IF (NUM_PFLAG_DOFS /= 0) THEN
+         CALL PINFLG_TRANSFORM ( NUM_PFLAG_DOFS, TPIN )
+         CALL APPLY_PINFLG ( TPIN, KE(1:12,1:12), 12 )
+      ENDIF
+
+! **********************************************************************************************************************************
+! Mass matrix. The consistent matrix is used for PARAM COUPMASS > 0 in eigenvalue analysis (as for the shell elements: GRAV and
+! RFORCE loads need a mass matrix that only couples the DOF's of 1 grid). The bending rotary inertias are left out if there is no
+! shear flexibility in either plane (K1 = K2 = 0). The pin flag condensation is applied to the consistent matrix only.
+
+      IF (OPT(1) == 'Y') THEN
+
+         COUPLED = (COUPMASS > 0) .AND. (SOL_NAME(1:5) == 'MODES')
+         ROTARY  = (EPROP(1) /= ZERO) .OR. (EPROP(2) /= ZERO)
+         CALL BEAM_MASS ( NSTA, SEC(:,1:NSTA), L, RHO, EPROP(5:6), EPROP(13:16), EPROP(9:12), ROTARY, COUPLED, K12 )
+         DO I=1,12
+            DO J=1,12
+               ME(I,J) = K12(I,J)
+            ENDDO
+         ENDDO
+         IF (COUPLED .AND. (NUM_PFLAG_DOFS /= 0)) THEN
+            CALL APPLY_PINFLG ( TPIN, ME(1:12,1:12), 12 )
+         ENDIF
+
+      ENDIF
+
+! **********************************************************************************************************************************
+! Thermal loads: the loads that hold the ends when the element has the free thermal strains. The free displacements of end A with
+! end B fixed are those of a uniform strain ALPHA*(Tbar - Tref) and of the curvatures ALPHA*T' in the 2 planes, T' varying
+! linearly from end A to end B (the 5 quantities are as for the BAR element).
+
+      IF (((OPT(2) == 'Y') .OR. (OPT(3) == 'Y')) .AND. (NTSUB > 0)) THEN
+
+         ABAR = ZERO
+         ABAR(1,1) =  ONE
+         ABAR(2,2) =  L/SIX
+         ABAR(2,3) =  L/THREE
+         ABAR(3,4) =  L/SIX
+         ABAR(3,5) =  L/THREE
+         ABAR(5,4) =  ONE/TWO
+         ABAR(5,5) =  ONE/TWO
+         ABAR(6,2) = -ONE/TWO
+         ABAR(6,3) = -ONE/TWO
+         ABAR = -ALPHA*L*ABAR
+
+         PT = MATMUL( KE(1:12,1:6), ABAR )
+
+         DO J=1,NTSUB
+            TPRIME(1) = (DT(1,J) + DT(2,J))/TWO - TREF        ! The average temperature is that of the neutral axis. With thermal
+!                                                            gradients the line of the shear centres, at (-N1,-N2) from it, has
+!                                                            another temperature (N1, N2 and the gradients are linear in x)
+            TPRIME(1) = TPRIME(1) - (DT(3,J)*EPROP(13) + DT(4,J)*EPROP(15))/THREE - (DT(3,J)*EPROP(15) + DT(4,J)*EPROP(13))/SIX   &
+                                  - (DT(5,J)*EPROP(14) + DT(6,J)*EPROP(16))/THREE - (DT(5,J)*EPROP(16) + DT(6,J)*EPROP(14))/SIX
+            TPRIME(2) = DT(3,J)
+            TPRIME(3) = DT(4,J)
+            TPRIME(4) = DT(5,J)
+            TPRIME(5) = DT(6,J)
+            DO I=1,12
+               PTE(I,J) = DOT_PRODUCT( PT(I,:), TPRIME )
+            ENDDO
+         ENDDO
+
+      ENDIF
 
       RETURN
 
 ! **********************************************************************************************************************************
-    1 FORMAT(' *ERROR     : CODE NOT WRITTEN FOR BEAM ELEMENT MATRICES AS YET')
+ 1970 FORMAT(' *ERROR  1970: THE SECTION PROPERTIES OF CBEAM ELEMENT ',I8,' GIVE A SINGULAR ELEMENT FLEXIBILITY MATRIX')
 
 ! **********************************************************************************************************************************
 
-      END SUBROUTINE BEAM
+      END SUBROUTINE BEAM1
 
 
 ! ##################################################################################################################################

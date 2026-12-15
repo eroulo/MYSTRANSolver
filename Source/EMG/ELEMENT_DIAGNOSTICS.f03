@@ -191,6 +191,16 @@
          KED(:6*ELGP, :6*ELGP) = KE1
       ENDIF
 
+! Apply offset to the mass matrix ME in the same way as KE: all blocks, also the coupling block of 2 grids of which only one has
+! an offset (consistent mass of a beam with an offset at one end).
+
+      IF (OPT(1) == 'Y') THEN
+         KE1 = ME(:6*ELGP, :6*ELGP)
+         DUM_KE = MATMUL(KE1,E)
+         KE1 = MATMUL(TRANSPOSE(E),DUM_KE)
+         ME(:6*ELGP, :6*ELGP) = KE1
+      ENDIF
+
 ! Process offsets
 
       DO I=1,ELGP
@@ -218,88 +228,6 @@
                ENDDO
             ENDIF
 
-            IF (OPT(1) == 'Y') THEN                        ! Process ME. Generate E(transp)*ME*E.
-               DO J=I,ELGP
-                  JJ = 6*(J-1)
-                  IF (OFFSET(J) == 'Y') THEN
-                     DXJ = OFFDIS(J,1)
-                     DYJ = OFFDIS(J,2)
-                     DZJ = OFFDIS(J,3)
-
-                     DO K=1,3                              ! Partition ME for this grid point pair (i,j) into 4-3x3 matrices
-                        DO L=1,3
-                           DUM11(K,L) = ME(II+K,JJ+L)
-                           DUM12(K,L) = ME(II+K,JJ+L+3)
-                           DUM21(K,L) = ME(II+K+3,JJ+L)
-                           DUM22(K,L) = ME(II+K+3,JJ+L+3)
-                        ENDDO
-                     ENDDO
-
-                     NCOL = 3                              ! Modify upper right 3x3 partition of ME
-                     METH = 1
-                     CALL MULT_OFFSET ( DUM11, DXJ, DYJ, DZJ, NCOL, METH, DUM3 )
-                     DO K=1,3
-                        DO L=1,3
-                           ME(II+K,JJ+L+3) = DUM12(K,L) + DUM3(K,L)
-                        ENDDO
-                     ENDDO
-
-                     NCOL = 3                              ! Modify lower left 3x3 partition of ME
-                     METH = 2
-                     CALL MULT_OFFSET ( DUM11, DXI, DYI, DZI, NCOL, METH, DUM3 )
-                     DO K=1,3
-                        DO L=1,3
-                           ME(II+K+3,JJ+L) = DUM21(K,L) + DUM3(K,L)
-                        ENDDO
-                     ENDDO
-
-                     NCOL = 3                              ! Modify lower right 3x3 partition of ME
-                     METH = 1
-                     CALL MULT_OFFSET ( DUM21, DXJ, DYJ, DZJ, NCOL, METH, DUM3 )
-                     DO K=1,3
-                        DO L=1,3
-                           ME(II+K+3,JJ+L+3) = DUM22(K,L) + DUM3(K,L)
-                        ENDDO
-                     ENDDO
-
-                     NCOL = 3
-                     METH = 2
-                     CALL MULT_OFFSET ( DUM12, DXI, DYI, DZI, NCOL, METH, DUM3 )
-                     DO K=1,3
-                        DO L=1,3
-                           ME(II+K+3,JJ+L+3) = ME(II+K+3,JJ+L+3) +DUM3(K,L)
-                        ENDDO
-                     ENDDO
-
-                     NCOL = 3
-                     METH = 1
-                     CALL MULT_OFFSET ( DUM11, DXJ, DYJ, DZJ, NCOL, METH, DUM4 )
-                     NCOL = 3
-                     METH = 2
-                     CALL MULT_OFFSET ( DUM4, DXI, DYI, DZI, NCOL, METH, DUM3 )
-                     DO K=1,3
-                        DO L=1,3
-                           ME(II+K+3,JJ+L+3) = ME(II+K+3,JJ+L+3) +DUM3(K,L)
-                        ENDDO
-                     ENDDO
-
-                  ENDIF
-
-               ENDDO
-
-               DO K=2,ELGP                                 ! Generate the remaining Mij using symmetry.
-                  DO L=1,K-1
-                     DO M=1,6
-                        DO N=1,6
-                           ROW = 6*(K-1) + M
-                           COL = 6*(L-1) + N
-                           ME(ROW,COL) = ME(COL,ROW)
-                        ENDDO
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDIF
 
             IF (OPT(3) == 'Y') THEN                        ! Process SEi. Generate SEi*E
 

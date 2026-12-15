@@ -586,6 +586,8 @@
       CHARACTER(LEN=JCARD_LEN)        :: JCARDO            ! An output from subr IP6CHK called herein
       CHARACTER( 9*BYTE)              :: VVEC_TYPE         ! Type of V vector on this CBAR/CBEAM
 
+      LOGICAL                         :: IS_CBEAM          ! True if this entry is a CBEAM
+
       INTEGER(LONG)                   :: G0   = 0          ! Grid specifying V vector for this CBAR/CBEAM, if input
       INTEGER(LONG)                   :: I4INP     = 0     ! A value read from input file that should be an integer value
       INTEGER(LONG)                   :: ICONT     = 0     ! Indicator of whether a cont card exists. Output from subr NEXTC
@@ -701,10 +703,10 @@
             ! Set VVEC fields to BEAMOR values if this CBEAM's VVEC fields are blank
             IF ((JCARD(6)(1:) == ' ') .AND. (JCARD(7)(1:) == ' ') .AND. (JCARD(8)(1:) == ' ')) THEN
                IF      (BEAMOR_VVEC_TYPE == 'GRID     ') THEN
-                  VVEC_TYPE = 'BEAMOR_GRD'
+                  VVEC_TYPE = 'BEAMR_GRD'
                   G0        =  BEAMOR_G0
                ELSE IF (BEAMOR_VVEC_TYPE == 'VECTOR   ') THEN
-                  VVEC_TYPE = 'BEAMOR-VEC'
+                  VVEC_TYPE = 'BEAMR_VEC'
                   DO J=1,3
                      VV(J) = BEAMOR_VV(J)
                   ENDDO
@@ -766,12 +768,12 @@
       ENDIF
 
       ! Load V vector data into EDAT and into VVEC, if not already there
-      IF ((VVEC_TYPE == 'GRID     ') .OR. (VVEC_TYPE == 'BAROR_GRD')) THEN
+      IF ((VVEC_TYPE == 'GRID     ') .OR. (VVEC_TYPE == 'BAROR_GRD') .OR. (VVEC_TYPE == 'BEAMR_GRD')) THEN
 
          NEDAT = NEDAT + 1
          EDAT(NEDAT) = G0
 
-      ELSE IF ((VVEC_TYPE == 'VECTOR   ') .OR. (VVEC_TYPE == 'BAROR_VEC')) THEN
+      ELSE IF ((VVEC_TYPE == 'VECTOR   ') .OR. (VVEC_TYPE == 'BAROR_VEC') .OR. (VVEC_TYPE == 'BEAMR_VEC')) THEN
 
          FOUND = 'N'
          DO J=1,NVVEC
@@ -802,7 +804,18 @@
 
        ! Write warnings and errors if any
       CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,0 )     ! Make sure that there are no imbedded blanks in fields 2-8
-      CALL CARD_FLDS_NOT_BLANK ( JCARD,0,0,0,0,0,0,0,9 )
+      IS_CBEAM = (JCARD(1)(1:5) == 'CBEAM')
+      IF (IS_CBEAM) THEN                                   ! CBEAM field 9 is OFFT (character) or BIT (real). Offsets are in the
+         IF (JCARD(9)(1:) /= ' ') THEN                     ! global systems of the grids and v in that of grid A (OFFT = GGG), and
+            IF (ADJUSTL(JCARD(9)) /= 'GGG') THEN           ! the built in twist BIT is not in the element
+               FATAL_ERR = FATAL_ERR + 1
+               WRITE(ERR,1971) ELID, JCARD(9)
+               WRITE(F06,1971) ELID, JCARD(9)
+            ENDIF
+         ENDIF
+      ELSE
+         CALL CARD_FLDS_NOT_BLANK ( JCARD,0,0,0,0,0,0,0,9 )
+      ENDIF
       CALL CRDERR ( CARD )                                 ! CRDERR prints errors found when reading fields
 
       ! Optional Second Card:
@@ -875,6 +888,24 @@
 
       ENDIF
 
+      ! CBEAM optional third card: SA, SB (scalar or grid points for the warping DOF's). Cross section warping is not in the element
+      IF (IS_CBEAM .AND. (ICONT == 1)) THEN
+         IF (LARGE_FLD_INP == 'N') THEN
+            CALL NEXTC  ( CARD, ICONT, IERR )
+         ELSE
+            CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
+            CARD = CHILD
+         ENDIF
+         IF (ICONT == 1) THEN
+            CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
+            IF ((JCARD(2)(1:) /= ' ') .OR. (JCARD(3)(1:) /= ' ')) THEN
+               FATAL_ERR = FATAL_ERR + 1
+               WRITE(ERR,1972) ELID
+               WRITE(F06,1972) ELID
+            ENDIF
+         ENDIF
+      ENDIF
+
 
 
       RETURN
@@ -888,6 +919,11 @@
 
  1161 FORMAT(' *ERROR  1161: PROGRAMMING ERROR IN SUBROUTINE ',A                                                                   &
                     ,/,14X,' TOO MANY CBAR/CBEAM OFFSETS. LIMIT IS ',I8)
+
+ 1971 FORMAT(' *ERROR  1971: FIELD 9 (OFFT/BIT) OF CBEAM ',A,' IS "',A,'". ONLY OFFT = GGG (OR BLANK) IS AVAILABLE: OFFSETS IN THE',  &
+                    ' GLOBAL SYSTEMS OF THE GRIDS,',/,14X,' V VECTOR IN THE GLOBAL SYSTEM OF GRID A, NO BUILT IN TWIST (BIT)')
+
+ 1972 FORMAT(' *ERROR  1972: CBEAM ',A,' HAS WARPING POINTS SA, SB. CROSS SECTION WARPING IS NOT IN THE BEAM ELEMENT')
 
  1186 FORMAT(' *ERROR  1186: ERROR IN SPECIFYING V VECTOR ON ',A,A,'. EITHER FIELD 6 MUST BE A POSITIVE INTEGER GRID POINT'        &
                     ,/,14X,' OR FIELDS 6, 7, 8 MUST CONTAIN REAL VECTOR COMPONENTS (WITH DECIMAL POINTS)')
@@ -2964,127 +3000,74 @@ D_do1:   DO J=2,9                                          ! --- Read cross-sect
 
       SUBROUTINE BD_PBEAM ( CARD, LARGE_FLD_INP )
 
-! Processes PBEAM Bulk Data Cards.
+! Processes PBEAM Bulk Data Cards. The entry has:
+
+!   parent        :  PID, MID, A, I1, I2, I12, J, NSM at end A
+!   1st cont      :  C1, C2, D1, D2, E1, E2, F1, F2 at end A (stress recovery points)
+!   for each of up to 10 stations (intermediate ones, in any order, and end B which has X/XB = 1.):
+!                    SO, X/XB, A, I1, I2, I12, J, NSM
+!                    C1, C2, D1, D2, E1, E2, F1, F2            (only if SO = YES)
+!   last 2 cont's :  K1, K2, S1, S2, NSI(A), NSI(B), CW(A), CW(B)
+!                    M1(A), M2(A), M1(B), M2(B), N1(A), N2(A), N1(B), N2(B)
+
+! A continuation whose field 2 is YES, YESA or NO begins a station. The data are completed (defaults, interpolation of blank
+! fields, stations in ascending order) and stored in array RPBEAM by subr PBEAM_STORE. See module MODEL_STUF for the layout.
 
       USE PENTIUM_II_KIND, ONLY       :  BYTE, LONG, DOUBLE
       USE IOUNT1, ONLY                :  WRT_ERR, ERR, F06
-      USE PARAMS, ONLY                :  EPSIL
-      USE SCONTR, ONLY                :  BLNK_SUB_NAM, BEAMTOR, FATAL_ERR, IERRFL, JCARD_LEN, JF, LPBEAM, NPBEAM
-      USE CONSTANTS_1, ONLY           :  ZERO
+      USE SCONTR, ONLY                :  BLNK_SUB_NAM, FATAL_ERR, IERRFL, JCARD_LEN, JF, LPBEAM, MPBEAM_STA, NPBEAM
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE
       USE TIMDAT, ONLY                :  TSEC
       USE MODEL_STUF, ONLY            :  PBEAM, RPBEAM
-      USE PARAMS, ONLY                :  SUPINFO
 
       USE BDF_CARD_CONTINUATIONS, ONLY:  MKJCARD, NEXTC, NEXTC2
       USE BDF_FIELD_VALIDATION, ONLY  :  BD_IMBEDDED_BLANK, CHAR_FLD, CRDERR, I4FLD, R8FLD
-      USE BAR_PROPERTY_VALIDATION, ONLY:  CHECK_BAR_MOIS
 
       IMPLICIT NONE
 
       CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME   =   'BD_PBEAM'
       CHARACTER(LEN=*), INTENT(INOUT) :: CARD               ! A Bulk Data card
-      CHARACTER(LEN=*), INTENT(IN)    :: LARGE_FLD_INP     ! If 'Y', CARD is large field format
-      CHARACTER(LEN(CARD))            :: CHILD             ! "Child" card read in subr NEXTC, called herein
+      CHARACTER(LEN=*), INTENT(IN)    :: LARGE_FLD_INP      ! If 'Y', CARD is large field format
+      CHARACTER(LEN(CARD))            :: CHILD              ! "Child" card read in subr NEXTC, called herein
       CHARACTER(LEN=JCARD_LEN)        :: JCARD(10)          ! The 10 fields of 8 characters making up CARD
       CHARACTER(LEN(JCARD))           :: CHRINP             ! Character field read from CARD
       CHARACTER(LEN(JCARD))           :: ID                 ! Property ID for this PBEAM
       CHARACTER(LEN(JCARD))           :: NAME               ! Char name for output error purposes
+      CHARACTER(1*BYTE)               :: WANT               ! What the next continuation is: 'C' (Ci-Fi of a station) or ' '
 
-      INTEGER(LONG)                   :: ICONT       = 0    ! Indicator of whether a cont card exists. Output from subr NEXTC
-      INTEGER(LONG)                   :: IERR        = 0    ! Error indicator
+      INTEGER(LONG)                   :: ICONT              ! Indicator of whether a cont card exists. Output from subr NEXTC
+      INTEGER(LONG)                   :: IERR               ! Error indicator
       INTEGER(LONG)                   :: J                  ! DO loop index
-      INTEGER(LONG)                   :: MATERIAL_ID = 0    ! Material ID (field 3 of this property card)
-      INTEGER(LONG)                   :: PROPERTY_ID = 0    ! Property ID (field 2 of this property card)
+      INTEGER(LONG)                   :: MATERIAL_ID        ! Material ID (field 3 of this property card)
+      INTEGER(LONG)                   :: NCONT              ! Number of continuations read
+      INTEGER(LONG)                   :: NS                 ! Number of stations read so far (end A is station 1)
+      INTEGER(LONG)                   :: NTAIL              ! Number of the last 2 continuations read so far
+      INTEGER(LONG)                   :: PROPERTY_ID        ! Property ID (field 2 of this property card)
+      INTEGER(LONG)                   :: SO(MPBEAM_STA)     ! Stress output option at the stations: 0 NO, 1 YES, 2 YESA
 
+      LOGICAL                         :: BLANK(6,MPBEAM_STA)! True if A, I1, I2, I12, J, NSM was blank at a station
+      LOGICAL                         :: TBLANK(16)         ! True for the blank fields of the last 2 continuations
 
-      REAL(DOUBLE)                    :: AREA_A      = ZERO ! Cross sectional area at end A
-      REAL(DOUBLE)                    :: I1_A        = ZERO ! Moment of inertia, plane 1 at end A
-      REAL(DOUBLE)                    :: I2_A        = ZERO ! Moment of inertia, plane 2 at end A
-      REAL(DOUBLE)                    :: I12_A       = ZERO ! Product of inertia at end A
-      REAL(DOUBLE)                    :: JTOR_A      = ZERO ! Torsional constantr at end A
-      REAL(DOUBLE)                    :: NSM_A       = ZERO ! Nonstructural mass at end A
-
-      REAL(DOUBLE)                    :: AREA        = ZERO ! Cross sectional area at any location along beam
-      REAL(DOUBLE)                    :: I1          = ZERO ! Moment of inertia, plane 1 at any location along beam
-      REAL(DOUBLE)                    :: I2          = ZERO ! Moment of inertia, plane 2 at any location along beam
-      REAL(DOUBLE)                    :: I12         = ZERO ! Product of inertia at any location along beam
-      REAL(DOUBLE)                    :: JTOR        = ZERO ! Torsional constantr at any location along beam
-      REAL(DOUBLE)                    :: NSM         = ZERO ! Nonstructural mass at any location along beam
-
-
+      REAL(DOUBLE)                    :: RSTA(15,MPBEAM_STA)! X/XB, A, I1, I2, I12, J, NSM, C1, C2, D1, D2, E1, E2, F1, F2
+      REAL(DOUBLE)                    :: TAIL(16)           ! K1, K2, S1, S2, NSI(A), NSI(B), CW(A), CW(B), M1(A), ... , N2(B)
 
 ! **********************************************************************************************************************************
-! PBEAM Bulk Data Card routine
-
-!  FIELD          ITEM                                                ARRAY ELEMENT
-!  -----          ----                                             ------------------
-!    2      Property ID                                 PID          PBEAM(npbeam, 1)
-!    3      Material ID                                 MID          PBEAM(npbeam, 2)
-!    4      Cross sectional area          : end A       A(A)        RPBEAM(npbeam, 1)
-!    5      Area moment of inertia 1      :   "         I1(A)       RPBEAM(npbeam, 2)
-!    6      Area moment of inertia 2      :   "         I2(A)       RPBEAM(npbeam, 3)
-!    7      Area product of inertia 12    :   "         I12(A)      RPBEAM(npbeam, 4)
-!    8      Torsion constant              :   "         J(A)        RPBEAM(npbeam, 5)
-!    9      Non structural mass           :   "         NSM(A)      RPBEAM(npbeam, 6)
-
-! on mandatory 2nd card:
-!    2      Stress coefficient            :   "         C1(A)       RPBEAM(npbeam, 7)
-!    3      Stress coefficient            :   "         C2(A)       RPBEAM(npbeam, 8)
-!    4      Stress coefficient            :   "         D1(A)       RPBEAM(npbeam, 9)
-!    5      Stress coefficient            :   "         D2(A)       RPBEAM(npbeam,10)
-!    6      Stress coefficient            :   "         E1(A)       RPBEAM(npbeam,11)
-!    7      Stress coefficient            :   "         E2(A)       RPBEAM(npbeam,12)
-!    8      Stress coefficient            :   "         F1(A)       RPBEAM(npbeam,13)
-!    9      Stress coefficient            :   "         F2(A)       RPBEAM(npbeam,14)
-
-! on mandatory 3rd card:
-!    2      Stress output request option                S0           PBEAM(npbeam, 3)
-!    3      Loc of next set of data (X/XB)              X/XB        RPBEAM(NPBEAM,15)
-!    4      Cross sectional area          : end B       A(B)        RPBEAM(npbeam,16)
-!    5      Area moment of inertia 1      :   "         I1(B)       RPBEAM(npbeam,17)
-!    6      Area moment of inertia 2      :   "         I2(B)       RPBEAM(npbeam,18)
-!    7      Area produc of inertia 12     :   "         I12(B)      RPBEAM(npbeam,19)
-!    8      Torsion constant              :   "         J(B)        RPBEAM(npbeam,20)
-!    9      Non structural mass           :   "         NSM(B)      RPBEAM(npbeam,21)
-
-! on optional  4th card:
-!    2      Stress coefficient            :   "         C1(B)       RPBEAM(npbeam,22)
-!    3      Stress coefficient            :   "         C2(B)       RPBEAM(npbeam,23)
-!    4      Stress coefficient            :   "         D1(B)       RPBEAM(npbeam,24)
-!    5      Stress coefficient            :   "         D2(B)       RPBEAM(npbeam,25)
-!    6      Stress coefficient            :   "         E1(B)       RPBEAM(npbeam,26)
-!    7      Stress coefficient            :   "         E2(B)       RPBEAM(npbeam,27)
-!    8      Stress coefficient            :   "         F1(B)       RPBEAM(npbeam,28)
-!    9      Stress coefficient            :   "         F2(B)       RPBEAM(npbeam,29)
-
-! on optional  5th card:
-!    2      Shear factor for plane 1                    K1          RPBEAM(npbeam,30)
-!    3      Shear factor for plane 2                    K2          RPBEAM(npbeam,31)
-!    4      Shear relief coeff due to taper for plane 1 S1          RPBEAM(npbeam,32)
-!    5      Shear relief coeff due to taper for plane 2 S2          RPBEAM(npbeam,33)
-!    6      NSM MOI/length about NSM C.G. at end A      NSI(A)      RPBEAM(npbeam,34)
-!    7      NSM MOI/length about NSM C.G. at end B      NSI(B)      RPBEAM(npbeam,35)
-!    8      Warping coefficient for end A               CW(A)       RPBEAM(npbeam,36)
-!    9      Warping coefficient for end B               CW(B)       RPBEAM(npbeam,37)
-
-! on optional  6th card:
-!    2      y coord of C.G. of NSM at end A             M1(A)       RPBEAM(npbeam,38)
-!    3      z coord of C.G. of NSM at end A             M2(A)       RPBEAM(npbeam,39)
-!    4      y coord of C.G. of NSM at end B             M1(B)       RPBEAM(npbeam,40)
-!    5      z coord of C.G. of NSM at end B             M2(B)       RPBEAM(npbeam,41)
-!    6      y coord of neutral axis for end A           N1(A)       RPBEAM(npbeam,42)
-!    7      z coord of neutral axis for end A           N2(A)       RPBEAM(npbeam,43)
-!    8      y coord of neutral axis for end B           N1(B)       RPBEAM(npbeam,44)
-!    9      z coord of neutral axis for end B           N2(B)       RPBEAM(npbeam,45)
-
-
-! Make JCARD from CARD
-
       CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
 
-! Increment NPBEAM
-
       NPBEAM = NPBEAM + 1
+
+      RSTA   = ZERO
+      TAIL   = ZERO
+      BLANK  = .FALSE.
+      TBLANK = .TRUE.
+      SO     = 0
+      SO(1)  = 1
+      NS     = 1
+      NTAIL  = 0
+      NCONT  = 0
+      WANT   = ' '
+      PROPERTY_ID = 0
+      MATERIAL_ID = 0
 
 ! Read and check data on parent card
 
@@ -3114,226 +3097,297 @@ D_do1:   DO J=2,9                                          ! --- Read cross-sect
          ENDIF
       ENDIF
 
-      DO J = 1,6                                           ! Read real property values in fields 4-8
-         CALL R8FLD ( JCARD(J+3), JF(J+3), RPBEAM(NPBEAM,J) )
+      DO J=1,6                                             ! A, I1, I2, I12, J, NSM at end A in fields 4-9
+         CALL R8FLD ( JCARD(J+3), JF(J+3), RSTA(J+1,1) )
       ENDDO
-      IF (IERRFL(4)  == 'N') THEN
-         AREA_A = RPBEAM(NPBEAM,1)
-      ENDIF
-      IF (IERRFL(5)  == 'N') THEN
-         I1_A   = RPBEAM(NPBEAM,2)
-      ENDIF
-      IF (IERRFL(6)  == 'N') THEN
-         I2_A   = RPBEAM(NPBEAM,3)
-      ENDIF
-      IF (IERRFL(7)  == 'N') THEN
-         I12_A  = RPBEAM(NPBEAM,4)
-      ENDIF
-      IF (IERRFL(8)  == 'N') THEN
-         JTOR_A = RPBEAM(NPBEAM,5)
-      ENDIF
-      IF (IERRFL(9)  == 'N') THEN
-         NSM_A  = RPBEAM(NPBEAM,6)
-      ENDIF
 
-! Call subr to check sensibility of I1, I2, I12 combinations
+      CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )
+      CALL CRDERR ( CARD )
 
-      CALL CHECK_BAR_MOIs ( 'PBEAM', ID, I1, I2, I12, IERR )
-      RPBEAM(NPBEAM,2) = I1
-      RPBEAM(NPBEAM,3) = I2
-      RPBEAM(NPBEAM,4) = I12
-      IF (IERR /= 0) THEN
-         FATAL_ERR = FATAL_ERR + 1
-      ENDIF
+! Read the continuations
 
-! Read and check data on mandatory 2nd card (needed even if all fields are blank since 3rd cont is mandatory):
+      DO
 
-      IF (LARGE_FLD_INP == 'N') THEN
-         CALL NEXTC  ( CARD, ICONT, IERR )
-      ELSE
-         CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
-         CARD = CHILD
-      ENDIF
-      CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
-      IF (ICONT == 1) THEN
-         DO J = 7,14                                       ! Read real property values in fields 2-9 of 2nd card
-            CALL R8FLD ( JCARD(J-5), JF(J-5), RPBEAM(NPBEAM,J) )
-         ENDDO
-         CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )  ! Make sure that there are no imbedded blanks in fields 2-9
-         CALL CRDERR ( CARD )                              ! CRDERR prints errors found when reading fields
-      ELSE
-         FATAL_ERR = FATAL_ERR + 1
-         WRITE(ERR,1136) NAME, ID
-         WRITE(F06,1136) NAME, ID
-      ENDIF
-
-! Read and check data on mandatory 3rd card:
-
-      IF (LARGE_FLD_INP == 'N') THEN
-         CALL NEXTC  ( CARD, ICONT, IERR )
-      ELSE
-         CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
-         CARD = CHILD
-      ENDIF
-      CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
-      IF (ICONT == 1) THEN
-
-         CALL CHAR_FLD ( JCARD(2), JF(2), CHRINP )         ! S0 for 1st set of data after data for end A
-         IF      (CHRINP(1:4) == 'YES ') THEN
-            PBEAM(NPBEAM,3) = 1
-         ELSE IF (CHRINP(1:4) == 'YESA') THEN
-            PBEAM(NPBEAM,3) = 1
-         ELSE IF (CHRINP(1:4) == 'NO  ') THEN
-            PBEAM(NPBEAM,3) = 1
+         IF (LARGE_FLD_INP == 'N') THEN
+            CALL NEXTC  ( CARD, ICONT, IERR )
          ELSE
-            FATAL_ERR = FATAL_ERR + 1
-            WRITE(ERR,1167) JF(2), NAME, ID, CHRINP
-            WRITE(F06,1167) JF(2), NAME, ID, CHRINP
+            CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
+            CARD = CHILD
          ENDIF
+         IF (ICONT /= 1) EXIT
+         CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
+         NCONT = NCONT + 1
 
-         CALL R8FLD ( JCARD(3), JF(2), RPBEAM(NPBEAM,15) ) ! X/XB at next section along BEAM
+         CHRINP = ADJUSTL(JCARD(2))
 
-         IF (JCARD(4)(1:) /= ' ') THEN                  ! AREA at next section along BEAM
-            CALL R8FLD ( JCARD(4), JF(4), RPBEAM(NPBEAM,16) )
-            IF (IERRFL(4) == 'N') THEN
-               AREA = RPBEAM(NPBEAM,16)
-            ELSE
-               AREA = ZERO
+         IF ((CHRINP == 'YES') .OR. (CHRINP == 'YESA') .OR. (CHRINP == 'NO')) THEN        ! A station
+
+            IF (NTAIL > 0) THEN
+               CALL PBEAM_ERR ( 'A STATION (SO, X/XB, ...) CANNOT FOLLOW THE CONTINUATION WITH K1, K2' )
+               EXIT
             ENDIF
-         ELSE
-            RPBEAM(NPBEAM,16) = AREA_A
-         ENDIF
-
-         IF (JCARD(5)(1:) /= ' ') THEN                     ! I1   at next section along BEAM
-            CALL R8FLD ( JCARD(5), JF(5), RPBEAM(NPBEAM,17) )
-            IF (IERRFL(5) == 'N') THEN
-               I1 = RPBEAM(NPBEAM,17)
-            ELSE
-               I1 = ZERO
+            IF (NS == MPBEAM_STA) THEN
+               CALL PBEAM_ERR ( 'TOO MANY STATIONS. THE MAX IS 9 INTERMEDIATE STATIONS AND END B' )
+               EXIT
             ENDIF
-         ELSE
-            RPBEAM(NPBEAM,17) = I1
-         ENDIF
+            NS = NS + 1
+            IF (CHRINP == 'YES' ) SO(NS) = 1
+            IF (CHRINP == 'YESA') SO(NS) = 2
+            CALL R8FLD ( JCARD(3), JF(3), RSTA(1,NS) )
+            DO J=1,6
+               IF (JCARD(J+3)(1:) == ' ') THEN
+                  BLANK(J,NS) = .TRUE.
+               ELSE
+                  CALL R8FLD ( JCARD(J+3), JF(J+3), RSTA(J+1,NS) )
+               ENDIF
+            ENDDO
+            CALL BD_IMBEDDED_BLANK ( JCARD,0,3,4,5,6,7,8,9 )
+            CALL CRDERR ( CARD )
+            WANT = ' '
+            IF (SO(NS) == 1) WANT = 'C'
 
-         IF (JCARD(6)(1:) /= ' ') THEN                     ! I2   at next section along BEAM
-            CALL R8FLD ( JCARD(6), JF(6), RPBEAM(NPBEAM,18) )
-            IF (IERRFL(6) == 'N') THEN
-               I2 = RPBEAM(NPBEAM,18)
-            ELSE
-               I2 = ZERO
+         ELSE IF ((WANT == 'C') .OR. ((NCONT == 1) .AND. (NS == 1))) THEN                 ! Ci - Fi of end A or of a station
+
+            DO J=1,8
+               CALL R8FLD ( JCARD(J+1), JF(J+1), RSTA(J+7,NS) )
+            ENDDO
+            CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )
+            CALL CRDERR ( CARD )
+            WANT = ' '
+
+         ELSE                                              ! One of the last 2 continuations
+
+            IF (NTAIL == 2) THEN
+               CALL PBEAM_ERR ( 'TOO MANY CONTINUATION ENTRIES' )
+               EXIT
             ENDIF
-         ELSE
-            RPBEAM(NPBEAM,18) = I2
+            DO J=1,8
+               IF (JCARD(J+1)(1:) /= ' ') THEN
+                  TBLANK(8*NTAIL+J) = .FALSE.
+                  CALL R8FLD ( JCARD(J+1), JF(J+1), TAIL(8*NTAIL+J) )
+               ENDIF
+            ENDDO
+            CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )
+            CALL CRDERR ( CARD )
+            NTAIL = NTAIL + 1
+
          ENDIF
 
-         IF (JCARD(7)(1:) /= ' ') THEN                     ! I12  at next section along BEAM
-            CALL R8FLD ( JCARD(7), JF(7), RPBEAM(NPBEAM,19) )
-            IF (IERRFL(7) == 'N') THEN
-               I12 = RPBEAM(NPBEAM,19)
-            ELSE
-               I12 = ZERO
-            ENDIF
-         ELSE
-            RPBEAM(NPBEAM,19) = I12
-         ENDIF
+      ENDDO
 
-         IF (JCARD(8)(1:) /= ' ') THEN                     ! JTOR at next section along BEAM
-            CALL R8FLD ( JCARD(8), JF(8), RPBEAM(NPBEAM,20) )
-            IF (IERRFL(8) == 'N') THEN
-               JTOR = RPBEAM(NPBEAM,20)
-            ELSE
-               JTOR = ZERO
-            ENDIF
-         ELSE
-            RPBEAM(NPBEAM,20) = JTOR
-         ENDIF
-
-         IF (JCARD(9)(1:) /= ' ') THEN                     ! NSM  at next section along BEAM
-            CALL R8FLD ( JCARD(9), JF(9), RPBEAM(NPBEAM,21) )
-            IF (IERRFL(9) == 'N') THEN
-               NSM = RPBEAM(NPBEAM,21)
-            ELSE
-               NSM = ZERO
-            ENDIF
-         ELSE
-            RPBEAM(NPBEAM,21) = NSM
-         ENDIF
-
-      ELSE
-
-         FATAL_ERR = FATAL_ERR + 1
-         WRITE(ERR,1136) NAME, ID
-         WRITE(F06,1136) NAME, ID
-
-      ENDIF
-
-! Read and check data on optional 4th card:
-
-      IF (LARGE_FLD_INP == 'N') THEN
-         CALL NEXTC  ( CARD, ICONT, IERR )
-      ELSE
-         CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
-         CARD = CHILD
-      ENDIF
-      CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
-      IF (ICONT == 1) THEN
-         DO J = 22,29                                      ! Read real property values in fields 2-9 of 2nd card
-            CALL R8FLD ( JCARD(J-20), JF(J-20), RPBEAM(NPBEAM,J) )
-         ENDDO
-         CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )  ! Make sure that there are no imbedded blanks in fields 2-9
-         CALL CRDERR ( CARD )                              ! CRDERR prints errors found when reading fields
-      ENDIF
-
-! Read and check data on optional 5th card:
-
-      IF (LARGE_FLD_INP == 'N') THEN
-         CALL NEXTC  ( CARD, ICONT, IERR )
-      ELSE
-         CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
-         CARD = CHILD
-      ENDIF
-      CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
-      IF (ICONT == 1) THEN
-         DO J = 30,37                                      ! Read real property values in fields 2-9 of 2nd card
-            CALL R8FLD ( JCARD(J-28), JF(J-28), RPBEAM(NPBEAM,J) )
-         ENDDO
-         CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )  ! Make sure that there are no imbedded blanks in fields 2-9
-         CALL CRDERR ( CARD )                              ! CRDERR prints errors found when reading fields
-      ENDIF
-
-! Read and check data on optional 6th card:
-
-      IF (LARGE_FLD_INP == 'N') THEN
-         CALL NEXTC  ( CARD, ICONT, IERR )
-      ELSE
-         CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
-         CARD = CHILD
-      ENDIF
-      CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
-      IF (ICONT == 1) THEN
-         DO J = 38,45                                      ! Read real property values in fields 2-9 of 2nd card
-            CALL R8FLD ( JCARD(J-36), JF(J-36), RPBEAM(NPBEAM,J) )
-         ENDDO
-         CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )  ! Make sure that there are no imbedded blanks in fields 2-9
-         CALL CRDERR ( CARD )                              ! CRDERR prints errors found when reading fields
-      ENDIF
-
-
+      CALL PBEAM_STORE ( NAME, ID, NS, SO, RSTA, BLANK, TAIL, TBLANK )
 
       RETURN
 
 ! **********************************************************************************************************************************
- 1136 FORMAT(' *ERROR  1136: REQUIRED CONTINUATION FOR ',A,' ID = ',A,' MISSING')
-
  1145 FORMAT(' *ERROR  1145: DUPLICATE ',A,' ENTRY WITH ID = ',I8)
-
- 1167 FORMAT(' *ERROR  1167: INCORRECT VALUE IN FIELD ',I2,' OF ',A,A,' = ',A,' MUST BE "YES", "YESA" OR "NO"')
 
  1192 FORMAT(' *ERROR  1192: ID IN FIELD ',I3,' OF ',A,A,' MUST BE ',A,' BUT IS = ',I8)
 
 ! **********************************************************************************************************************************
 
+      CONTAINS
+
+         SUBROUTINE PBEAM_ERR ( MSG )
+
+         CHARACTER(LEN=*), INTENT(IN) :: MSG
+
+         FATAL_ERR = FATAL_ERR + 1
+         WRITE(ERR,"(' *ERROR  1968: ',A,' ID = ',A,': ',A)") TRIM(NAME), TRIM(ADJUSTL(ID)), MSG
+         WRITE(F06,"(' *ERROR  1968: ',A,' ID = ',A,': ',A)") TRIM(NAME), TRIM(ADJUSTL(ID)), MSG
+
+         END SUBROUTINE PBEAM_ERR
+
       END SUBROUTINE BD_PBEAM
+
+! ##################################################################################################################################
+
+      SUBROUTINE PBEAM_STORE ( NAME, ID, NS, SO, RSTA, BLANK, TAIL, TBLANK )
+
+! Completes the data of a PBEAM (or of the PBEAM equivalent of a PBEAML) and stores it in row NPBEAM of array RPBEAM:
+
+!  - K1, K2 default to 1., the end B values of NSI, CW, M1, M2, N1, N2 default to the end A values
+!  - a station at end B (X/XB = 1.) is added, equal to end A, if there is none
+!  - blank A, I1, I2, I12, J, NSM default to the end A values at end B and are interpolated linearly between end A and end B at
+!    an intermediate station
+!  - SO = YESA: the stress recovery points are those of end A
+!  - the stations are put in ascending order of X/XB
+
+      USE PENTIUM_II_KIND, ONLY       :  LONG, DOUBLE
+      USE IOUNT1, ONLY                :  ERR, F06
+      USE SCONTR, ONLY                :  FATAL_ERR, MPBEAM_STA, MRPBEAM, NPBEAM, WARN_ERR
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE
+      USE PARAMS, ONLY                :  SUPWARN
+      USE MODEL_STUF, ONLY            :  RPBEAM
+
+      IMPLICIT NONE
+
+      CHARACTER(LEN=*), INTENT(IN)    :: NAME               ! PBEAM or PBEAML
+      CHARACTER(LEN=*), INTENT(IN)    :: ID                 ! Property ID
+      INTEGER(LONG), INTENT(IN)       :: NS                 ! Number of stations read (end A is station 1)
+      INTEGER(LONG), INTENT(INOUT)    :: SO(MPBEAM_STA)     ! Stress output option at the stations: 0 NO, 1 YES, 2 YESA
+      LOGICAL      , INTENT(IN)       :: BLANK(6,MPBEAM_STA)! True if A, I1, I2, I12, J, NSM was blank at a station
+      LOGICAL      , INTENT(IN)       :: TBLANK(16)         ! True for the blank fields of the last 2 continuations
+      REAL(DOUBLE) , INTENT(INOUT)    :: RSTA(15,MPBEAM_STA)! X/XB, A, I1, I2, I12, J, NSM, C1, C2, D1, D2, E1, E2, F1, F2
+      REAL(DOUBLE) , INTENT(INOUT)    :: TAIL(16)           ! K1, K2, S1, S2, NSI(A), NSI(B), CW(A), CW(B), M1(A), ... , N2(B)
+
+      INTEGER(LONG)                   :: I, J, K            ! DO loop indices
+      INTEGER(LONG)                   :: IB                 ! Station that is end B
+      INTEGER(LONG)                   :: IORD(MPBEAM_STA)   ! Stations in ascending order of X/XB
+      INTEGER(LONG)                   :: NSTA               ! Number of stations stored
+
+      REAL(DOUBLE)                    :: EPS                ! Tolerance on X/XB
+
+! **********************************************************************************************************************************
+      EPS  = 1.D-6
+      NSTA = NS
+
+! Defaults of the last 2 continuations
+
+      IF (TBLANK(1)) TAIL(1) = ONE
+      IF (TBLANK(2)) TAIL(2) = ONE
+      IF (TBLANK(6)) TAIL(6) = TAIL(5)                     ! NSI(B)
+      IF (TBLANK(8)) TAIL(8) = TAIL(7)                     ! CW(B)
+      DO J=11,12                                           ! M1(B), M2(B)
+         IF (TBLANK(J)) TAIL(J) = TAIL(J-2)
+      ENDDO
+      DO J=15,16                                           ! N1(B), N2(B)
+         IF (TBLANK(J)) TAIL(J) = TAIL(J-2)
+      ENDDO
+
+      IF ((TAIL(7) /= ZERO) .OR. (TAIL(8) /= ZERO)) THEN   ! Warping is not in the element
+         WARN_ERR = WARN_ERR + 1
+         WRITE(ERR,1969) TRIM(NAME), TRIM(ADJUSTL(ID))
+         IF (SUPWARN == 'N') THEN
+            WRITE(F06,1969) TRIM(NAME), TRIM(ADJUSTL(ID))
+         ENDIF
+      ENDIF
+
+! Find end B. Add it if there are no stations at all
+
+      IB = 0
+      DO I=2,NSTA
+         IF (DABS(RSTA(1,I) - ONE) <= EPS) THEN
+            IF (IB /= 0) THEN
+               CALL STORE_ERR ( 'MORE THAN 1 STATION HAS X/XB = 1.' )
+               RETURN
+            ENDIF
+            IB = I
+            RSTA(1,I) = ONE
+         ELSE IF ((RSTA(1,I) <= EPS) .OR. (RSTA(1,I) > ONE)) THEN
+            CALL STORE_ERR ( 'X/XB OF A STATION MUST BE > 0. AND <= 1.' )
+            RETURN
+         ENDIF
+      ENDDO
+
+      IF (IB == 0) THEN
+         IF (NSTA > 1) THEN
+            CALL STORE_ERR ( 'ONE OF THE STATIONS MUST BE END B, WITH X/XB = 1.' )
+            RETURN
+         ENDIF
+         NSTA = 2
+         IB   = 2
+         RSTA(:,2) = RSTA(:,1)
+         RSTA(1,2) = ONE
+         SO(2)     = 1
+      ENDIF
+
+      DO J=1,6                                             ! End B: blank fields are the end A values
+         IF (BLANK(J,IB) .AND. (NS > 1)) RSTA(J+1,IB) = RSTA(J+1,1)
+      ENDDO
+
+      DO I=2,NSTA
+         IF (I /= IB) THEN                                 ! Intermediate station: interpolate the blank fields
+            DO J=1,6
+               IF (BLANK(J,I)) RSTA(J+1,I) = RSTA(J+1,1) + RSTA(1,I)*(RSTA(J+1,IB) - RSTA(J+1,1))
+            ENDDO
+         ENDIF
+         IF (SO(I) == 2) THEN                              ! YESA
+            RSTA(8:15,I) = RSTA(8:15,1)
+            SO(I) = 1
+         ENDIF
+      ENDDO
+
+! Order of the stations
+
+      DO I=1,NSTA
+         IORD(I) = I
+      ENDDO
+      DO I=2,NSTA-1
+         DO J=NSTA,I+1,-1
+            IF (RSTA(1,IORD(J)) < RSTA(1,IORD(J-1))) THEN
+               K         = IORD(J)
+               IORD(J)   = IORD(J-1)
+               IORD(J-1) = K
+            ENDIF
+         ENDDO
+      ENDDO
+      DO I=2,NSTA
+         IF (RSTA(1,IORD(I)) - RSTA(1,IORD(I-1)) <= EPS) THEN
+            CALL STORE_ERR ( '2 STATIONS HAVE THE SAME X/XB' )
+            RETURN
+         ENDIF
+      ENDDO
+
+! Checks of the section properties
+
+      DO I=1,NSTA
+         IF ((RSTA(2,I) <= ZERO) .OR. (RSTA(3,I) <= ZERO) .OR. (RSTA(4,I) <= ZERO)) THEN
+            CALL STORE_ERR ( 'A, I1 AND I2 MUST BE > 0. AT END A AND AT ALL STATIONS' )
+            RETURN
+         ENDIF
+         IF (RSTA(3,I)*RSTA(4,I) <= RSTA(5,I)*RSTA(5,I)) THEN
+            CALL STORE_ERR ( 'I1*I2 MUST BE > I12**2 AT END A AND AT ALL STATIONS' )
+            RETURN
+         ENDIF
+         IF (RSTA(6,I) < ZERO) THEN
+            CALL STORE_ERR ( 'J MUST BE >= 0. AT END A AND AT ALL STATIONS' )
+            RETURN
+         ENDIF
+      ENDDO
+      IF ((TAIL(1) < ZERO) .OR. (TAIL(2) < ZERO)) THEN
+         CALL STORE_ERR ( 'THE SHEAR FACTORS K1 AND K2 MUST BE >= 0.' )
+         RETURN
+      ENDIF
+
+! Store
+
+      DO J=1,MRPBEAM
+         RPBEAM(NPBEAM,J) = ZERO
+      ENDDO
+      DO J=1,16
+         RPBEAM(NPBEAM,J) = TAIL(J)
+      ENDDO
+      RPBEAM(NPBEAM,17) = DBLE(NSTA)
+      DO I=1,NSTA
+         K = 17 + 16*(I-1)
+         DO J=1,15
+            RPBEAM(NPBEAM,K+J) = RSTA(J,IORD(I))
+         ENDDO
+         RPBEAM(NPBEAM,K+16) = DBLE(SO(IORD(I)))
+      ENDDO
+
+      RETURN
+
+! **********************************************************************************************************************************
+ 1969 FORMAT(' *WARNING    : ',A,' ID = ',A,' HAS A WARPING COEFFICIENT CW. CROSS SECTION WARPING IS NOT IN THE BEAM ELEMENT: CW IS',  &
+             ' IGNORED')
+
+! **********************************************************************************************************************************
+
+      CONTAINS
+
+         SUBROUTINE STORE_ERR ( MSG )
+
+         CHARACTER(LEN=*), INTENT(IN) :: MSG
+
+         FATAL_ERR = FATAL_ERR + 1
+         WRITE(ERR,"(' *ERROR  1968: ',A,' ID = ',A,': ',A)") TRIM(NAME), TRIM(ADJUSTL(ID)), MSG
+         WRITE(F06,"(' *ERROR  1968: ',A,' ID = ',A,': ',A)") TRIM(NAME), TRIM(ADJUSTL(ID)), MSG
+
+         END SUBROUTINE STORE_ERR
+
+      END SUBROUTINE PBEAM_STORE
 
 
       SUBROUTINE BD_PLOTEL ( CARD )

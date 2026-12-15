@@ -35,6 +35,10 @@
 !     M1 = -PEL(6) + PEL(2)*x      V1 = -PEL(2)      Fx = -PEL(1)
 !     M2 =  PEL(5) + PEL(3)*x      V2 = -PEL(3)      T  = -PEL(4)
 
+! With span loads (PLOAD1) PEL is less the loads on the ends that are equivalent to them, and the forces of end A in these
+! expressions have added to them the resultant at end A of the span loads between end A and x (a concentrated load at x is not
+! in it: the forces are those just before the load).
+
 ! The shears and the torque are at the shear centre. The bending moments that are output are those about the neutral axis, whose
 ! y, z coordinates from the shear centre (N1, N2) vary linearly from end A to end B:
 
@@ -73,6 +77,8 @@
 
       USE EMG_MOD, ONLY               :  EMG
       USE RESULT_COORDINATES, ONLY    :  ELMDIS
+      USE LINE_ELEMENTS, ONLY         :  BEAM_PLOAD1
+      USE BEAM_ELEMENT_KERNEL, ONLY   :  BEAM_SPAN_RESULTANT
       USE ELEMENT_RECOVERY_SUPPORT, ONLY: CALC_ELEM_NODE_FORCES
       USE MODAL_OUTPUT_WRITERS, ONLY  :  WRITE_SUBCASE_EIGENVEC_HEADER
       USE OP2_GEOMETRY_OUTPUT, ONLY   :  END_OP2_TABLE
@@ -99,6 +105,7 @@
       INTEGER(LONG)                   :: ISUBCASE_INDEX    ! Index into SCNUM
       INTEGER(LONG)                   :: ITABLE            ! OP2 subtable number
       INTEGER(LONG)                   :: KIND              ! 1: forces, 2: stresses, 3: strains
+      INTEGER(LONG)                   :: NLD               ! Number of span loads of an element
       INTEGER(LONG)                   :: NREQ              ! Number of BEAM elements with a request for this kind of output
       INTEGER(LONG)                   :: NSTA              ! Number of stations of the PBEAM
       INTEGER(LONG)                   :: NUM               ! Counter of elements
@@ -116,7 +123,11 @@
       REAL(DOUBLE)                    :: E                 ! Young's modulus
       REAL(DOUBLE)                    :: FIELD6_EIGENVALUE ! OP2
       REAL(DOUBLE)                    :: FX, M1, M2, V1, V2, TQ   ! Internal forces at a station
+      REAL(DOUBLE), ALLOCATABLE       :: LD(:,:)           ! Span loads of an element
       REAL(DOUBLE)                    :: N1, N2            ! Neutral axis coordinates at a station
+      REAL(DOUBLE)                    :: PA(6)             ! Forces of end A with the span loads up to a station
+      REAL(DOUBLE)                    :: PE(12)            ! Loads on the ends equivalent to the span loads
+      REAL(DOUBLE)                    :: RSL(6)            ! Resultant at end A of the span loads up to a station
       REAL(DOUBLE)                    :: S(4)              ! Stresses at the 4 recovery points
       REAL(DOUBLE)                    :: SMAX, SMIN        ! Max, min of S
       REAL(DOUBLE)                    :: X                 ! Distance from end A
@@ -187,6 +198,11 @@ elems:   DO J=1,NELE
             IF (NUM_EMG_FATAL_ERRS > 0) CYCLE elems
             CALL ELMDIS
             CALL CALC_ELEM_NODE_FORCES
+            NLD = 0                                        ! Span loads of the static subcase
+            IF ((SOL_NAME(1:7) == 'STATICS') .OR. (SOL_NAME(1:8) == 'NLSTATIC') .OR.                                               &
+               ((SOL_NAME(1:8) == 'BUCKLING') .AND. (LOAD_ISTEP == 1))) THEN
+               CALL BEAM_PLOAD1 ( INT_SC_NUM, NLD, LD, PE )
+            ENDIF
 
             E    = EMAT(1,1)
             NSTA = NINT(EPROP(17))
@@ -200,14 +216,19 @@ elems:   DO J=1,NELE
                IF (I == 1   ) GRD(L,NUM) = AGRID(1)
                IF (I == NSTA) GRD(L,NUM) = AGRID(2)
 
-               FX  = -PEL(1)
-               V1  = -PEL(2)
-               V2  = -PEL(3)
-               TQ  = -PEL(4)
+               PA = PEL(1:6)
+               IF (NLD > 0) THEN
+                  CALL BEAM_SPAN_RESULTANT ( NLD, LD, ZERO, X - 1.D-9*ELEM_LEN_AB, ZERO, RSL )
+                  PA = PA - PE(1:6) + RSL
+               ENDIF
+               FX  = -PA(1)
+               V1  = -PA(2)
+               V2  = -PA(3)
+               TQ  = -PA(4)
                N1  = EPROP(13) + XI*(EPROP(15) - EPROP(13))
                N2  = EPROP(14) + XI*(EPROP(16) - EPROP(14))
-               M1  = -PEL(6) + PEL(2)*X + N1*FX
-               M2  =  PEL(5) + PEL(3)*X + N2*FX
+               M1  = -PA(6) + PA(2)*X + N1*FX
+               M2  =  PA(5) + PA(3)*X + N2*FX
 
                VAL(1,L,NUM) = XI
                IF (KIND == 1) THEN

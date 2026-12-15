@@ -30,7 +30,7 @@
 
    PRIVATE
 
-   PUBLIC :: BD_LOAD, BD_LOAD0, BD_FORMOM, BD_GRAV, BD_PLOAD2, BD_PLOAD4, BD_RFORCE, BD_SLOAD, BD_SLOAD0
+   PUBLIC :: BD_LOAD, BD_LOAD0, BD_FORMOM, BD_GRAV, BD_PLOAD1, BD_PLOAD2, BD_PLOAD4, BD_RFORCE, BD_SLOAD, BD_SLOAD0
 
    CONTAINS
 
@@ -836,6 +836,133 @@
 ! **********************************************************************************************************************************
 
       END SUBROUTINE BD_PLOAD2
+
+
+      SUBROUTINE BD_PLOAD1 ( CARD, CC_LOAD_FND )
+
+! Processes PLOAD1 Bulk Data Cards (loads along the axis of a CBEAM element). Reads and checks data and then writes CARD to file
+! LINK1Q for later processing (subr PRESSURE_DATA_PROC)
+
+!   FIELD   ITEM
+!   -----   ------------
+!    2      SID
+!    3      Element ID
+!    4      TYPE : FX, FY, FZ, MX, MY, MZ (basic coordinates) or FXE, FYE, FZE, MXE, MYE, MZE (element coordinates)
+!    5      SCALE: LE (X1, X2 are lengths), FR (fractions of the element length), LEPR, FRPR (the same, with a distributed load
+!                  in a basic direction given per length projected normal to that direction)
+!    6, 7   X1, P1
+!    8, 9   X2, P2 (X2 blank or equal to X1: concentrated load P1 at X1. P2 blank: P2 = P1)
+
+      USE PENTIUM_II_KIND, ONLY       :  BYTE, LONG, DOUBLE
+      USE IOUNT1, ONLY                :  WRT_ERR, ERR, F06, L1Q
+      USE SCONTR, ONLY                :  BLNK_SUB_NAM, FATAL_ERR, IERRFL, JCARD_LEN, JF, LSUB, NPCARD, NPLOAD, NSUB
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE
+      USE MODEL_STUF, ONLY            :  PRESS_SIDS, SUBLOD
+
+      USE BDF_CARD_CONTINUATIONS, ONLY:  MKJCARD
+      USE BDF_FIELD_VALIDATION, ONLY  :  BD_IMBEDDED_BLANK, CRDERR, I4FLD, R8FLD
+
+      IMPLICIT NONE
+
+      CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME = 'BD_PLOAD1'
+      CHARACTER(LEN=*),INTENT(IN)     :: CARD               ! A Bulk Data card
+      CHARACTER( 1*BYTE),INTENT(INOUT):: CC_LOAD_FND(LSUB,2)! 'Y' if B.D load/temp card w/ same set ID (SID) as C.C. LOAD = SID
+      CHARACTER(LEN=JCARD_LEN)        :: JCARD(10)          ! The 10 fields of characters making up CARD
+      CHARACTER( 8*BYTE), PARAMETER   :: TYPES(12) = (/ 'FX      ', 'FY      ', 'FZ      ', 'FXE     ', 'FYE     ', 'FZE     ',    &
+                                                        'MX      ', 'MY      ', 'MZ      ', 'MXE     ', 'MYE     ', 'MZE     ' /)
+      CHARACTER( 8*BYTE), PARAMETER   :: SCALES(4) = (/ 'LE      ', 'FR      ', 'LEPR    ', 'FRPR    ' /)
+
+      INTEGER(LONG)                   :: ELID               ! Element ID
+      INTEGER(LONG)                   :: J                  ! DO loop index
+      INTEGER(LONG)                   :: JERR               ! Error count
+      INTEGER(LONG)                   :: SETID              ! Load set ID
+
+      REAL(DOUBLE)                    :: P1, P2, X1, X2     ! The data in fields 6 to 9
+
+! **********************************************************************************************************************************
+      JERR = 0
+      CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
+
+      NPLOAD = NPLOAD+1
+
+      CALL I4FLD ( JCARD(2), JF(2), SETID )                ! Check if the load set ID matches a Case Control request
+      IF (IERRFL(2) == 'N') THEN
+         DO J=1,NSUB
+            IF (SETID == SUBLOD(J,1)) THEN
+               CC_LOAD_FND(J,1) = 'Y'
+            ENDIF
+         ENDDO
+         PRESS_SIDS(NPLOAD) = SETID
+      ELSE
+         JERR = JERR + 1
+      ENDIF
+
+      CALL I4FLD ( JCARD(3), JF(3), ELID )
+      IF (IERRFL(3) == 'N') THEN
+         IF (ELID <= 0) THEN
+            JERR      = JERR + 1
+            FATAL_ERR = FATAL_ERR + 1
+            WRITE(ERR,1152) JCARD(1), JCARD(2)
+            WRITE(F06,1152) JCARD(1), JCARD(2)
+         ENDIF
+      ELSE
+         JERR = JERR + 1
+      ENDIF
+
+      IF (ALL(TYPES /= JCARD(4)(1:8))) THEN
+         JERR      = JERR + 1
+         FATAL_ERR = FATAL_ERR + 1
+         WRITE(ERR,1973) TRIM(JCARD(2)), TRIM(JCARD(3)), 'TYPE', TRIM(JCARD(4)), 'FX, FY, FZ, FXE, FYE, FZE, MX, MY, MZ, MXE, MYE, MZE'
+         WRITE(F06,1973) TRIM(JCARD(2)), TRIM(JCARD(3)), 'TYPE', TRIM(JCARD(4)), 'FX, FY, FZ, FXE, FYE, FZE, MX, MY, MZ, MXE, MYE, MZE'
+      ENDIF
+
+      IF (ALL(SCALES /= JCARD(5)(1:8))) THEN
+         JERR      = JERR + 1
+         FATAL_ERR = FATAL_ERR + 1
+         WRITE(ERR,1973) TRIM(JCARD(2)), TRIM(JCARD(3)), 'SCALE', TRIM(JCARD(5)), 'LE, FR, LEPR, FRPR'
+         WRITE(F06,1973) TRIM(JCARD(2)), TRIM(JCARD(3)), 'SCALE', TRIM(JCARD(5)), 'LE, FR, LEPR, FRPR'
+      ENDIF
+
+      X1 = ZERO
+      P1 = ZERO
+      CALL R8FLD ( JCARD(6), JF(6), X1 )
+      CALL R8FLD ( JCARD(7), JF(7), P1 )
+      X2 = X1
+      P2 = P1
+      IF (JCARD(8)(1:) /= ' ') CALL R8FLD ( JCARD(8), JF(8), X2 )
+      IF (JCARD(9)(1:) /= ' ') CALL R8FLD ( JCARD(9), JF(9), P2 )
+      IF ((IERRFL(6) == 'N') .AND. (IERRFL(7) == 'N') .AND. (IERRFL(8) == 'N') .AND. (IERRFL(9) == 'N')) THEN
+         IF ((X1 < ZERO) .OR. (X2 < X1) .OR. ((JCARD(5)(1:2) == 'FR') .AND. (X2 > ONE))) THEN
+            JERR      = JERR + 1
+            FATAL_ERR = FATAL_ERR + 1
+            WRITE(ERR,1974) TRIM(JCARD(2)), TRIM(JCARD(3)), X1, X2
+            WRITE(F06,1974) TRIM(JCARD(2)), TRIM(JCARD(3)), X1, X2
+         ENDIF
+      ELSE
+         JERR = JERR + 1
+      ENDIF
+
+      CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )     ! Make sure that there are no imbedded blanks in fields 2-9
+      CALL CRDERR ( CARD )                                 ! CRDERR prints errors found when reading fields
+
+      IF (JERR == 0) THEN                                  ! Write data to file L1Q
+         WRITE(L1Q) CARD
+         NPCARD = NPCARD + 1
+      ENDIF
+
+      RETURN
+
+! **********************************************************************************************************************************
+ 1152 FORMAT(' *ERROR  1152: ON ',A,A,' ELEM IDs MUST BE > 0')
+
+ 1973 FORMAT(' *ERROR  1973: ON PLOAD1 ',A,' FOR ELEMENT ',A,' THE ',A,' IS "',A,'". IT MUST BE ONE OF ',A)
+
+ 1974 FORMAT(' *ERROR  1974: ON PLOAD1 ',A,' FOR ELEMENT ',A,' X1, X2 ARE ',2(1ES14.6),'. THEY MUST BE 0 <= X1 <= X2, AND X2 <= 1',&
+                           ' FOR SCALE FR OR FRPR')
+
+! **********************************************************************************************************************************
+
+      END SUBROUTINE BD_PLOAD1
 
 
       SUBROUTINE BD_PLOAD4 ( CARD, LARGE_FLD_INP, CC_LOAD_FND )

@@ -33,7 +33,12 @@
 
    PRIVATE
 
-   PUBLIC :: BREL1
+   PUBLIC :: BREL1, BEAM_PLOAD1
+
+   INTEGER, SAVE                   :: BM_NPIN = 0          ! Data of the BEAM element last processed by subr BEAM1, for subr
+   DOUBLE PRECISION, SAVE          :: BM_KU(12,12) = 0.D0  ! BEAM_PLOAD1: number of pin flags, stiffness matrix without pin flags,
+   DOUBLE PRECISION, SAVE          :: BM_TPIN(12,12) = 0.D0! pin flag transformation, length and moduli
+   DOUBLE PRECISION, SAVE          :: BM_L = 0.D0, BM_E = 0.D0, BM_G = 0.D0
 
    CONTAINS
 
@@ -1571,17 +1576,18 @@
 !  1) ME        = element mass matrix                  , if OPT(1) = 'Y'
 !  2) PTE       = element thermal load vectors         , if OPT(2) = 'Y'
 !  3) KE        = element linear stiffness matrix      , always (PTE and the pin flag transformation are generated from it)
-!  4) KED       = element differential stiffness matrix, if OPT(6) = 'Y'
+!  4) PPE       = element load vectors of the PLOAD1's , if OPT(5) = 'Y'
+!  5) KED       = element differential stiffness matrix, if OPT(6) = 'Y'
 
 ! All matrices are in local element coordinates at the 2 ends of the element (the shear centres, after the grid offsets).
 
       USE PENTIUM_II_KIND, ONLY       :  BYTE, LONG, DOUBLE
       USE IOUNT1, ONLY                :  ERR, F06
-      USE SCONTR, ONLY                :  BLNK_SUB_NAM, FATAL_ERR, MPBEAM_STA, NTSUB, SOL_NAME
+      USE SCONTR, ONLY                :  BLNK_SUB_NAM, FATAL_ERR, INT_SC_NUM, MPBEAM_STA, NSUB, NTSUB, SOL_NAME
       USE CONSTANTS_1, ONLY           :  ZERO, ONE, TWO, THREE, FOUR, FIVE, SIX, TEN
       USE PARAMS, ONLY                :  COUPMASS, ART_KED, ART_ROT_KED, ART_TRAN_KED
       USE NONLINEAR_PARAMS, ONLY      :  LOAD_ISTEP
-      USE MODEL_STUF, ONLY            :  DOFPIN, DT, EID, ELDOF, EPROP, KE, KED, ME, NUM_EMG_FATAL_ERRS, PEL, PTE
+      USE MODEL_STUF, ONLY            :  DOFPIN, DT, EID, ELDOF, EPROP, KE, KED, ME, NUM_EMG_FATAL_ERRS, PEL, PPE, PTE
       USE BEAM_ELEMENT_KERNEL, ONLY   :  BEAM_MASS, BEAM_STIFFNESS
       USE RESULT_COORDINATES, ONLY    :  ELMDIS
       USE ELEMENT_RECOVERY_SUPPORT, ONLY:  CALC_ELEM_NODE_FORCES
@@ -1593,6 +1599,7 @@
 
       INTEGER(LONG)                   :: I,J               ! DO loop indices
       INTEGER(LONG)                   :: IERR              ! Error indicator from subr BEAM_STIFFNESS
+      INTEGER(LONG)                   :: NLD               ! Number of span loads
       INTEGER(LONG)                   :: NSTA              ! Number of stations of the PBEAM
       INTEGER(LONG)                   :: NUM_PFLAG_DOFS    ! The number of pin flagged DOF's for this element
 
@@ -1607,6 +1614,9 @@
       REAL(DOUBLE) , INTENT(IN)       :: TREF              ! Element reference temperature
       REAL(DOUBLE)                    :: ABAR(6,5)         ! Displ's of end A per unit of the 5 thermal quantities, end B fixed
       REAL(DOUBLE)                    :: K12(12,12)        ! Stiffness or mass matrix from the kernel
+      REAL(DOUBLE) , ALLOCATABLE      :: LD(:,:)           ! Span loads
+      REAL(DOUBLE)                    :: PE(12)            ! Loads on the ends equivalent to the span loads
+      REAL(DOUBLE)                    :: PELC(12)          ! Forces on the 2 ends of the element
       REAL(DOUBLE)                    :: PT(12,5)          ! Thermal loads per unit of the 5 thermal quantities
       REAL(DOUBLE)                    :: SEC(7,MPBEAM_STA) ! X/XB, A, I1, I2, I12, J, NSM at the stations
       REAL(DOUBLE)                    :: TPIN(12,12)       ! Pin flag transformation
@@ -1655,6 +1665,27 @@
       IF (NUM_PFLAG_DOFS /= 0) THEN
          CALL PINFLG_TRANSFORM ( NUM_PFLAG_DOFS, TPIN )
          CALL APPLY_PINFLG ( TPIN, KE(1:12,1:12), 12 )
+         BM_TPIN = TPIN
+      ENDIF
+
+      BM_NPIN = NUM_PFLAG_DOFS                             ! Keep what subr BEAM_PLOAD1 needs
+      BM_KU   = K12
+      BM_L    = L
+      BM_E    = E
+      BM_G    = G
+
+! **********************************************************************************************************************************
+! Loads of the PLOAD1 entries
+
+      IF (OPT(5) == 'Y') THEN
+         DO J=1,NSUB
+            CALL BEAM_PLOAD1 ( J, NLD, LD, PE )
+            IF (NLD > 0) THEN
+               DO I=1,12
+                  PPE(I,J) = PE(I)
+               ENDDO
+            ENDIF
+         ENDDO
       ENDIF
 
 ! **********************************************************************************************************************************
@@ -1730,13 +1761,16 @@
 
          CALL ELMDIS
          CALL CALC_ELEM_NODE_FORCES
-         FX  = -PEL(1)
-         V1  = -PEL(2)
-         V2  = -PEL(3)
-         M1A = -PEL(6)            + EPROP(13)*FX
-         M2A =  PEL(5)            + EPROP(14)*FX
-         M1B = -PEL(6) + PEL(2)*L + EPROP(15)*FX
-         M2B =  PEL(5) + PEL(3)*L + EPROP(16)*FX
+         PELC = PEL(1:12)                                  ! With span loads the forces on the ends are less the equivalent loads,
+         CALL BEAM_PLOAD1 ( INT_SC_NUM, NLD, LD, PE )      ! and the axial force is the mean of that of the 2 ends
+         IF (NLD > 0) PELC = PELC - PE
+         FX  = (PELC(7) - PELC(1))/TWO
+         V1  = -PELC(2)
+         V2  = -PELC(3)
+         M1A = -PELC( 6) + EPROP(13)*FX
+         M2A =  PELC( 5) + EPROP(14)*FX
+         M1B =  PELC(12) + EPROP(15)*FX
+         M2B = -PELC(11) + EPROP(16)*FX
 
          R2 = ZERO
          DO I=2,NSTA
@@ -1833,6 +1867,106 @@
 ! **********************************************************************************************************************************
 
       END SUBROUTINE BEAM1
+
+
+      SUBROUTINE BEAM_PLOAD1 ( JSUB, NLD, LD, PE )
+
+! Span loads of the BEAM element last processed by subr BEAM1 (through subr EMG) in internal subcase JSUB, from its PLOAD1
+! entries: the NLD loads LD in element coordinates (see module BEAM_ELEMENT_KERNEL; NLD = 0 if there are none) and the loads PE
+! on the 2 ends, in element coordinates, that are equivalent to them (with the pin flags of the element).
+
+! The loads are on the element axis (the line of the shear centres) and x is from end A. For the scales LEPR and FRPR a
+! distributed load in a basic direction is given per length projected on the plane normal to that direction.
+
+      USE PENTIUM_II_KIND, ONLY       :  LONG, DOUBLE
+      USE SCONTR, ONLY                :  BLNK_SUB_NAM, LPDAT, MPBEAM_STA, NELE, NSUB
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE
+      USE MODEL_STUF, ONLY            :  EID, EPROP, ESORT1, PDATA, PPNT, PTYPE, TE
+      USE BEAM_ELEMENT_KERNEL, ONLY   :  BEAM_SPAN_LOADS
+      USE DOF_ARRAY_INDEXING, ONLY    :  GET_ARRAY_ROW_NUM
+
+      IMPLICIT NONE
+
+      CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME = 'BEAM_PLOAD1'
+
+      INTEGER(LONG), INTENT(IN)       :: JSUB              ! Internal subcase number
+      INTEGER(LONG), INTENT(OUT)      :: NLD               ! Number of span loads
+      INTEGER(LONG)                   :: I, J, K           ! Indices
+      INTEGER(LONG)                   :: IC                ! Component 1, 2 or 3 of the load
+      INTEGER(LONG)                   :: IEL               ! Internal element number
+      INTEGER(LONG)                   :: ISCALE            ! 1 to 4: LE, FR, LEPR, FRPR
+      INTEGER(LONG)                   :: ITYPE             ! 1 to 12: FX, FY, FZ, FXE, FYE, FZE, MX, MY, MZ, MXE, MYE, MZE
+      INTEGER(LONG)                   :: NSTA              ! Number of stations of the PBEAM
+
+      REAL(DOUBLE) , ALLOCATABLE, INTENT(OUT) :: LD(:,:)   ! Span loads
+      REAL(DOUBLE) , INTENT(OUT)      :: PE(12)            ! Loads on the ends equivalent to the span loads
+      REAL(DOUBLE)                    :: DIR(3)            ! Direction of a load in element coordinates
+      REAL(DOUBLE)                    :: FAC               ! Factor for a load per projected length
+      REAL(DOUBLE)                    :: SEC(7,MPBEAM_STA) ! X/XB, A, I1, I2, I12, J, NSM at the stations
+      REAL(DOUBLE)                    :: X1, X2            ! Begin and end of a load
+
+! **********************************************************************************************************************************
+      NLD = 0
+      PE  = ZERO
+
+      IF ((LPDAT == 0) .OR. (JSUB < 1) .OR. (JSUB > NSUB)) RETURN
+      IF ((.NOT.ALLOCATED(PPNT)) .OR. (.NOT.ALLOCATED(PDATA)) .OR. (.NOT.ALLOCATED(PTYPE))) RETURN
+      CALL GET_ARRAY_ROW_NUM ( 'ESORT1', SUBR_NAME, NELE, ESORT1, EID, IEL )
+      IF (IEL < 1) RETURN
+      IF ((PPNT(IEL,JSUB) == 0) .OR. (PTYPE(IEL,JSUB) /= '2')) RETURN
+
+      K = PPNT(IEL,JSUB)                                   ! Count the PLOAD1's of the element (each has the index of the next one)
+      DO WHILE (K /= 0)
+         NLD = NLD + 1
+         K   = NINT(PDATA(K+6))
+      ENDDO
+      ALLOCATE ( LD(9,NLD) )
+
+      K = PPNT(IEL,JSUB)
+      DO I=1,NLD
+         ITYPE  = NINT(PDATA(K))
+         ISCALE = NINT(PDATA(K+1))
+         X1     = PDATA(K+2)
+         X2     = PDATA(K+4)
+         IF ((ISCALE == 2) .OR. (ISCALE == 4)) THEN
+            X1 = X1*BM_L
+            X2 = X2*BM_L
+         ENDIF
+         X1 = MIN(MAX(X1,ZERO),BM_L)
+         X2 = MIN(MAX(X2,X1  ),BM_L)
+
+         IC  = MOD(ITYPE-1,3) + 1
+         DIR = ZERO
+         FAC = ONE
+         IF (MOD((ITYPE-1)/3,2) == 0) THEN                 ! Basic direction: TE transforms basic to element coordinates
+            DO J=1,3
+               DIR(J) = TE(J,IC)
+            ENDDO
+            IF ((ISCALE >= 3) .AND. (X2 > X1)) FAC = DSQRT(MAX(ZERO, ONE - DIR(1)*DIR(1)))
+         ELSE
+            DIR(IC) = ONE
+         ENDIF
+
+         LD(1,I) = ONE
+         IF (ITYPE > 6) LD(1,I) = 2.D0
+         LD(2,I)   = X1
+         LD(3,I)   = X2
+         LD(4:6,I) = FAC*PDATA(K+3)*DIR
+         LD(7:9,I) = FAC*PDATA(K+5)*DIR
+         K = NINT(PDATA(K+6))
+      ENDDO
+
+      NSTA = NINT(EPROP(17))
+      DO I=1,NSTA
+         DO J=1,7
+            SEC(J,I) = EPROP(17 + 16*(I-1) + J)
+         ENDDO
+      ENDDO
+      CALL BEAM_SPAN_LOADS ( NSTA, SEC(:,1:NSTA), BM_L, BM_E, BM_G, EPROP(1), EPROP(2), EPROP(3), EPROP(4), EPROP(13:16), BM_KU,   &
+                             NLD, LD, PE )
+      IF (BM_NPIN /= 0) PE = MATMUL( TRANSPOSE(BM_TPIN), PE )
+
+      END SUBROUTINE BEAM_PLOAD1
 
 
 ! ##################################################################################################################################

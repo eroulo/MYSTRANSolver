@@ -226,7 +226,7 @@ jdo:  DO J=1,NFIELD                                        ! Load element data i
       USE USER_ELEMENTS, ONLY         :  BD_CUSER1, BD_CUSERIN, BD_PUSER1, BD_PUSERIN
       USE DEBUG_CARDS, ONLY           :  BD_DEBUG
       USE EIGEN_NONLINEAR_CARDS, ONLY :  BD_EIGR, BD_EIGRL, BD_NLPARM
-      USE BULK_DATA_LOADS, ONLY       :  BD_LOAD, BD_FORMOM, BD_GRAV, BD_PLOAD2, BD_PLOAD4, BD_RFORCE, BD_SLOAD
+      USE BULK_DATA_LOADS, ONLY       :  BD_LOAD, BD_FORMOM, BD_GRAV, BD_PLOAD1, BD_PLOAD2, BD_PLOAD4, BD_RFORCE, BD_SLOAD
       USE MATERIAL_CARDS, ONLY        :  BD_MAT1, BD_MAT2, BD_MAT8, BD_MAT9
       USE CONSTRAINT_CARDS, ONLY      :  BD_SPC, BD_SPC1, BD_SPCADD, BD_MPC, BD_MPCADD
       USE PARAM_CARDS, ONLY           :  BD_PARAM
@@ -689,6 +689,9 @@ bdf:  DO
 
          ELSE IF (CARD(1:6) == 'PLOAD2'  )  THEN
             CALL BD_PLOAD2  ( CARD, CC_LOAD_FND )
+
+         ELSE IF (CARD(1:6) == 'PLOAD1'  )  THEN
+            CALL BD_PLOAD1  ( CARD, CC_LOAD_FND )
 
          ELSE IF (CARD(1:6) == 'PLOTEL'  )  THEN
             CALL BD_PLOTEL  ( CARD )
@@ -1377,7 +1380,7 @@ j_do2:            DO J=2,LMPCADDC
                                          MEDAT_CELAS1, MEDAT_CELAS2, MEDAT_CELAS3, MEDAT_CELAS4,                                   &
                                          MEDAT_CQUAD, MEDAT_CQUAD8, MEDAT_CROD, MEDAT_CSHEAR, MEDAT_CTRIA, MEDAT_CTRIA6, MEDAT_CUSER1,           &
                                          MEDAT0_CUSERIN, MMPC,                                                                     &
-                                         MPDAT_PLOAD2, MPDAT_PLOAD4, MEDAT_PLOTEL, MRBE3, MRSPLINE, MTDAT_TEMPRB, MTDAT_TEMPP1,    &
+                                         MPDAT_PLOAD1, MPDAT_PLOAD2, MPDAT_PLOAD4, MEDAT_PLOTEL, MRBE3, MRSPLINE, MTDAT_TEMPRB, MTDAT_TEMPP1,    &
                                          NPBARL, NSPOINT, PROG_NAME
       USE TIMDAT, ONLY                :  TSEC
       USE MODEL_STUF, ONLY            :  GRDSET3, GRDSET7, GRDSET8
@@ -1769,6 +1772,10 @@ j_do2:            DO J=2,LMPCADDC
 
          ELSE IF (CARD(1:6) == 'PLOAD4'  )  THEN
             LPDAT  = LPDAT  + MPDAT_PLOAD4*MAX(1,LSUB)
+            LPLOAD = LPLOAD + 1
+
+         ELSE IF (CARD(1:6) == 'PLOAD1'  )  THEN
+            LPDAT  = LPDAT  + MPDAT_PLOAD1*MAX(1,LSUB)
             LPLOAD = LPLOAD + 1
 
          ELSE IF (CARD(1:6) == 'PLOTEL'  )  THEN

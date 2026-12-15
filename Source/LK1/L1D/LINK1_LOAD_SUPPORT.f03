@@ -410,6 +410,9 @@ k_do: DO K=1,NTERM_MGG
       CHARACTER( 6*BYTE)              :: PLATE_OR_SOLID    ! 'PLATE' or 'SOLID' element designation from PLOAD4 entries
       CHARACTER( 8*BYTE)              :: TOKEN             ! The 1st 8 characters from a JCARD
       CHARACTER( 8*BYTE)              :: TOKTYP            ! Variable to test whether "THRU" option was used on B.D. PLOAD2 card
+      CHARACTER( 8*BYTE), PARAMETER   :: P1_TYPES(12)  = (/ 'FX      ', 'FY      ', 'FZ      ', 'FXE     ', 'FYE     ', 'FZE     ',&
+                                                            'MX      ', 'MY      ', 'MZ      ', 'MXE     ', 'MYE     ', 'MZE     ' /)
+      CHARACTER( 8*BYTE), PARAMETER   :: P1_SCALES(4)  = (/ 'LE      ', 'FR      ', 'LEPR    ', 'FRPR    ' /)
       CHARACTER( 8*BYTE)              :: THRU              ! ='Y' if THRU option used on TEMPRB, TEMPP1 continuation card
 
       INTEGER(LONG)                   :: EID               ! Actual element ID
@@ -527,10 +530,30 @@ k_do2:      DO K = 1,NSID                                  ! There is a match; w
 
                                                            ! Set the field number where we expect to find the 1st pressure value
             IF      ((NAME(1:7) == 'PLOAD1 ') .OR. (NAME(1:7) == 'PLOAD1*')) THEN
-               Write(err,'(a,a)') ' *ERROR     : Code not written for PLOAD1 processing in subr ', subr_name
-               Write(f06,'(a,a)') ' *ERROR     : Code not written for PLOAD1 processing in subr ', subr_name
-               fatal_err = fatal_err + 1
-               call outa_here ( 'Y' )
+               PDATA(NPDAT+1) = ZERO                       ! A PLOAD1 has 7 words: the TYPE (1 to 12) and SCALE (1 to 4) codes,
+               DO K=1,12                                   ! X1, P1, X2, P2 and the index in PDATA of the next PLOAD1 of the same
+                  IF (JCARD(4)(1:8) == P1_TYPES(K)) PDATA(NPDAT+1) = K   ! element in this S/C (0 if this is the last one)
+               ENDDO
+               PDATA(NPDAT+2) = ZERO
+               DO K=1,4
+                  IF (JCARD(5)(1:8) == P1_SCALES(K)) PDATA(NPDAT+2) = K
+               ENDDO
+               READ(JCARD(6),'(F16.0)') RPDAT
+               PDATA(NPDAT+3) = RPDAT
+               READ(JCARD(7),'(F16.0)') RPDAT1
+               PDATA(NPDAT+4) = SCALE*RPDAT1
+               PDATA(NPDAT+5) = RPDAT
+               IF (JCARD(8)(1:) /= ' ') THEN
+                  READ(JCARD(8),'(F16.0)') RPDAT
+                  PDATA(NPDAT+5) = RPDAT
+               ENDIF
+               PDATA(NPDAT+6) = SCALE*RPDAT1
+               IF (JCARD(9)(1:) /= ' ') THEN
+                  READ(JCARD(9),'(F16.0)') RPDAT
+                  PDATA(NPDAT+6) = SCALE*RPDAT
+               ENDIF
+               PDATA(NPDAT+7) = ZERO
+               NPDAT = NPDAT + 7
             ELSE IF ((NAME(1:7) == 'PLOAD2 ') .OR. (NAME(1:7) == 'PLOAD2*')) THEN
                NPDAT = NPDAT + 1
                READ(JCARD(3),'(F16.0)') RPDAT
@@ -557,6 +580,8 @@ k_do2:      DO K = 1,NSID                                  ! There is a match; w
                TOKEN = JCARD(5)(1:8)                       ! Only send the 1st 8 chars of this JCARD. It has been left justified
             ELSE IF (NAME(1:6) == 'PLOAD4') THEN
                TOKEN = JCARD(8)(1:8)
+            ELSE
+               TOKEN = ' '
             ENDIF
             CALL TOKCHK ( TOKEN, TOKTYP )
 
@@ -565,7 +590,12 @@ k_do2:      DO K = 1,NSID                                  ! There is a match; w
                THRU = 'Y'
             ENDIF
 
-            IF (NAME(1:6) == 'PLOAD2') THEN
+            IF      (NAME(1:6) == 'PLOAD1') THEN
+
+               READ(JCARD(3),'(I8)') EID
+               CALL EPPUT ( SETID, EID, I, IPPNT, NAME, 'Y', IELEM, EL_REDUNDANT_PRES, EL_PRES_ERR )
+
+            ELSE IF (NAME(1:6) == 'PLOAD2') THEN
 
                IF (THRU == 'N') THEN
                   EFLAG = 'Y'
@@ -724,11 +754,12 @@ k_do6:            DO K=EID1,EID2
       USE IOUNT1, ONLY                :  WRT_ERR, ERR, F06
       USE SCONTR, ONLY                :  BLNK_SUB_NAM, FATAL_ERR, NELE, NSUB, WARN_ERR
       USE TIMDAT, ONLY                :  TSEC
-      USE MODEL_STUF, ONLY            :  ESORT1, ETYPE, SUBLOD, PPNT, PTYPE
+      USE MODEL_STUF, ONLY            :  ESORT1, ETYPE, SUBLOD, PDATA, PPNT, PTYPE
 
       IMPLICIT NONE
 
       CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME = 'EPPUT'
+      INTEGER(LONG)                   :: KP                ! Index in PDATA of a PLOAD1 of this element
       CHARACTER(LEN=*), INTENT(IN)    :: EFLAG             ! Flag to decide whether a situation in subr EPPUT is an error or not
       CHARACTER(LEN=*), INTENT(IN)    :: NAME              ! 'PLOAD1', 'PLOAD2' or 'PLOAD4'
 
@@ -775,6 +806,29 @@ k_do6:            DO K=EID1,EID2
          RETURN
       ENDIF
 
+! PLOAD1 is for the BEAM element. An element can have several in a S/C: PPNT has the 1st one and each one has the index in PDATA
+! of the next one
+
+      IF (NAME(1:6) == 'PLOAD1') THEN
+         IF (ETYPE(IELEM) /= 'BEAM    ') THEN
+            WRITE(ERR,1527) SETID, EID, ETYPE(IELEM)
+            WRITE(F06,1527) SETID, EID, ETYPE(IELEM)
+            FATAL_ERR   = FATAL_ERR + 1
+            EL_PRES_ERR = EL_PRES_ERR + 1
+            RETURN
+         ENDIF
+         IF (PPNT(IELEM,JSUB) /= 0) THEN
+            IF (PTYPE(IELEM,JSUB) == '2') THEN
+               KP = PPNT(IELEM,JSUB)
+               DO WHILE (NINT(PDATA(KP+6)) /= 0)
+                  KP = NINT(PDATA(KP+6))
+               ENDDO
+               PDATA(KP+6) = IPPNT
+               RETURN
+            ENDIF
+         ENDIF
+      ENDIF
+
 ! No error, so put pointer into PPNT(i,j) and give warning if the elem has had a pressure defined previously
 
       IF (PPNT(IELEM,JSUB) /= 0) THEN
@@ -811,6 +865,8 @@ k_do6:            DO K=EID1,EID2
 
  1524 FORMAT(' *ERROR  1524: ',A,' SID ',I8,' REFERENCES SOLID ELEMENT ',I8,' (',A,'). PRESSURE LOADS ON SOLID ELEMENTS',     &
                 ' ARE NOT IMPLEMENTED; THE LOAD WOULD BE IGNORED')
+
+ 1527 FORMAT(' *ERROR  1527: PLOAD1 SID ',I8,' REFERENCES ELEMENT ',I8,' (',A,'). PLOAD1 IS ONLY AVAILABLE FOR THE CBEAM ELEMENT')
 
  1521 FORMAT(' *WARNING    : FOR INTERNAL SUBCASE NUMBER ',I8,' ELEMENT ',I8,' HAS PRESSURE DEFINED MORE THAN ONCE.',              &
                            ' LAST VALUE IN INPUT DECK WILL BE USED')

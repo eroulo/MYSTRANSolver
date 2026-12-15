@@ -44,13 +44,25 @@
 ! flexibility, completed by equilibrium. This is the element of commercial Nastran: its element matrices are reproduced to the
 ! digits printed.
 
+! Span loads (forces and moments on the element axis, concentrated or varying linearly over a part of the length) are described
+! by LD(.,i):
+
+!     (1) 1 for a force, 2 for a moment          (2), (3) x at the begin and at the end of the load (equal: a concentrated load)
+!     (4:6) the load at (2), per length if distributed, in element coordinates               (7:9) the load per length at (3)
+
+! The loads on the 2 ends that are equivalent to them are the fixed end forces with the sign changed: from the displacements of
+! end B of the element cantilevered at end A under the span loads, integrated with the same section flexibility as the stiffness,
+! with 3 Gauss points between successive stations and load ends (exact for a uniform element). Commercial Nastran does not divide
+! the integration at the load ends (it uses 3 points between stations, 6 over an element with 2 stations), so that its end loads
+! differ for loads on a part of the length and are a step function of the position of a concentrated load.
+
    USE PENTIUM_II_KIND, ONLY       :  LONG, DOUBLE
 
    IMPLICIT NONE
 
    PRIVATE
 
-   PUBLIC :: BEAM_STIFFNESS, BEAM_MASS, BEAM_SECTION_AT
+   PUBLIC :: BEAM_STIFFNESS, BEAM_MASS, BEAM_SECTION_AT, BEAM_SPAN_LOADS, BEAM_SPAN_RESULTANT
 
    REAL(DOUBLE), PARAMETER         :: G3X(3) = (/ -0.774596669241483377D0, 0.D0, 0.774596669241483377D0 /)
    REAL(DOUBLE), PARAMETER         :: G3W(3) = (/ 5.D0/9.D0, 8.D0/9.D0, 5.D0/9.D0 /)
@@ -95,8 +107,8 @@
       INTEGER(LONG), INTENT(OUT)      :: IERR              ! 0: no error, 1: section properties give a singular flexibility
 
       INTEGER(LONG)                   :: I, J, K, IS, IG, INFO
-      LOGICAL                         :: NO_TORSION
-      REAL(DOUBLE)                    :: F(6,6), B(6,6), C(6,6), S(7), XI, WT, D, DET, RN1, RN2, KBB(6,6), EQ(6,6), EK(6,6)
+      LOGICAL                         :: NO_TORSION, NO_TOR
+      REAL(DOUBLE)                    :: F(6,6), B(6,6), C(6,6), XI, WT, RN1, RN2, KBB(6,6), EQ(6,6), EK(6,6)
 
       IERR = 0
       KE   = 0.D0
@@ -108,44 +120,9 @@
 
             XI = 0.5D0*(SEC(1,IS) + SEC(1,IS+1)) + 0.5D0*(SEC(1,IS+1) - SEC(1,IS))*G3X(IG)
             WT = 0.5D0*(SEC(1,IS+1) - SEC(1,IS))*L*G3W(IG)
-            CALL BEAM_SECTION_AT ( NSTA, SEC, XI, S )
-            RN1 = OFF_NA(1) + XI*(OFF_NA(3) - OFF_NA(1))
-            RN2 = OFF_NA(2) + XI*(OFF_NA(4) - OFF_NA(2))
-            D   = L*(1.D0 - XI)                            ! Distance to end B
-
-! B: section forces (N, V1, V2, T, bending moments about y and z at the neutral axis) per unit loads on end B
-
-            B = 0.D0
-            DO I=1,6
-               B(I,I) = 1.D0
-            ENDDO
-            B(5,3) = -D
-            B(5,1) = -RN2
-            B(6,2) =  D
-            B(6,1) =  RN1
-            B(2,:) = B(2,:) - (S1/L)*B(6,:)                ! Shear relief
-            B(3,:) = B(3,:) + (S2/L)*B(5,:)
-
-! C: section flexibility
-
-            DET = S(3)*S(4) - S(5)*S(5)
-            IF ((S(2) <= 0.D0) .OR. (DET <= 0.D0)) THEN
-               IERR = 1
-               RETURN
-            ENDIF
-            C = 0.D0
-            C(1,1) = 1.D0/(E*S(2))
-            IF (K1 /= 0.D0) C(2,2) = 1.D0/(K1*S(2)*G)
-            IF (K2 /= 0.D0) C(3,3) = 1.D0/(K2*S(2)*G)
-            IF (G*S(6) > 0.D0) THEN
-               C(4,4) = 1.D0/(G*S(6))
-            ELSE
-               NO_TORSION = .TRUE.
-            ENDIF
-            C(5,5) = S(3)/(E*DET)
-            C(5,6) = S(5)/(E*DET)
-            C(6,5) = C(5,6)
-            C(6,6) = S(4)/(E*DET)
+            CALL BEAM_SECTION_BC ( NSTA, SEC, L, E, G, K1, K2, S1, S2, OFF_NA, XI, B, C, RN1, RN2, NO_TOR, IERR )
+            IF (IERR /= 0) RETURN
+            IF (NO_TOR) NO_TORSION = .TRUE.
 
             F = F + WT*MATMUL( TRANSPOSE(B), MATMUL( C, B ) )
 
@@ -189,6 +166,179 @@
       ENDDO
 
       END SUBROUTINE BEAM_STIFFNESS
+
+! ##################################################################################################################################
+
+      SUBROUTINE BEAM_SECTION_BC ( NSTA, SEC, L, E, G, K1, K2, S1, S2, OFF_NA, XI, B, C, RN1, RN2, NO_TOR, IERR )
+
+! At x/L = XI: the matrix B of the section forces per unit loads on end B, the section flexibility C and the neutral axis offsets
+
+      INTEGER(LONG), INTENT(IN)       :: NSTA
+      REAL(DOUBLE) , INTENT(IN)       :: SEC(7,NSTA), L, E, G, K1, K2, S1, S2, OFF_NA(4), XI
+      REAL(DOUBLE) , INTENT(OUT)      :: B(6,6), C(6,6), RN1, RN2
+      LOGICAL      , INTENT(OUT)      :: NO_TOR            ! True if there is no torsional stiffness at this section
+      INTEGER(LONG), INTENT(OUT)      :: IERR              ! 1 if the section properties are not those of a section
+      INTEGER(LONG)                   :: I
+      REAL(DOUBLE)                    :: S(7), D, DET
+
+      IERR   = 0
+      NO_TOR = .FALSE.
+      B      = 0.D0
+      C      = 0.D0
+
+      CALL BEAM_SECTION_AT ( NSTA, SEC, XI, S )
+      RN1 = OFF_NA(1) + XI*(OFF_NA(3) - OFF_NA(1))
+      RN2 = OFF_NA(2) + XI*(OFF_NA(4) - OFF_NA(2))
+      D   = L*(1.D0 - XI)                            ! Distance to end B
+
+! B: section forces (N, V1, V2, T, bending moments about y and z at the neutral axis) per unit loads on end B
+
+      B = 0.D0
+      DO I=1,6
+         B(I,I) = 1.D0
+      ENDDO
+      B(5,3) = -D
+      B(5,1) = -RN2
+      B(6,2) =  D
+      B(6,1) =  RN1
+      B(2,:) = B(2,:) - (S1/L)*B(6,:)                ! Shear relief
+      B(3,:) = B(3,:) + (S2/L)*B(5,:)
+
+! C: section flexibility
+
+      DET = S(3)*S(4) - S(5)*S(5)
+      IF ((S(2) <= 0.D0) .OR. (DET <= 0.D0)) THEN
+         IERR = 1
+         RETURN
+      ENDIF
+      C = 0.D0
+      C(1,1) = 1.D0/(E*S(2))
+      IF (K1 /= 0.D0) C(2,2) = 1.D0/(K1*S(2)*G)
+      IF (K2 /= 0.D0) C(3,3) = 1.D0/(K2*S(2)*G)
+      IF (G*S(6) > 0.D0) THEN
+         C(4,4) = 1.D0/(G*S(6))
+      ELSE
+         NO_TOR = .TRUE.
+      ENDIF
+      C(5,5) = S(3)/(E*DET)
+      C(5,6) = S(5)/(E*DET)
+      C(6,5) = C(5,6)
+      C(6,6) = S(4)/(E*DET)
+
+      END SUBROUTINE BEAM_SECTION_BC
+
+! ##################################################################################################################################
+
+      SUBROUTINE BEAM_SPAN_RESULTANT ( NLD, LD, XA, XB, X0, R )
+
+! Resultant R (3 forces, 3 moments about the point of the element axis at X0) of the parts of the span loads between XA and XB
+
+      INTEGER(LONG), INTENT(IN)       :: NLD
+      REAL(DOUBLE) , INTENT(IN)       :: LD(9,NLD), XA, XB, X0
+      REAL(DOUBLE) , INTENT(OUT)      :: R(6)
+      INTEGER(LONG)                   :: I, IG
+      REAL(DOUBLE)                    :: A, B, LO, HI, X, V(3)
+      REAL(DOUBLE) , PARAMETER        :: G2 = 0.577350269189625765D0
+
+      R = 0.D0
+      DO I=1,NLD
+         A = LD(2,I)
+         B = LD(3,I)
+         IF (B <= A) THEN
+            IF ((A >= XA) .AND. (A <= XB)) CALL ADD ( A, LD(4:6,I) )
+         ELSE
+            LO = MAX(A,XA)
+            HI = MIN(B,XB)
+            IF (HI > LO) THEN                              ! (2 points integrate the linear load and its moment exactly)
+               DO IG=1,2
+                  X = 0.5D0*(LO + HI) + 0.5D0*(HI - LO)*G2*(2*IG - 3)
+                  V = 0.5D0*(HI - LO)*(LD(4:6,I) + (LD(7:9,I) - LD(4:6,I))*(X - A)/(B - A))
+                  CALL ADD ( X, V )
+               ENDDO
+            ENDIF
+         ENDIF
+      ENDDO
+
+      CONTAINS
+
+         SUBROUTINE ADD ( X, V )
+
+         REAL(DOUBLE), INTENT(IN)     :: X, V(3)
+
+         IF (NINT(LD(1,I)) == 1) THEN
+            R(1:3) = R(1:3) + V
+            R(5)   = R(5) - (X - X0)*V(3)
+            R(6)   = R(6) + (X - X0)*V(2)
+         ELSE
+            R(4:6) = R(4:6) + V
+         ENDIF
+
+         END SUBROUTINE ADD
+
+      END SUBROUTINE BEAM_SPAN_RESULTANT
+
+! ##################################################################################################################################
+
+      SUBROUTINE BEAM_SPAN_LOADS ( NSTA, SEC, L, E, G, K1, K2, S1, S2, OFF_NA, KE, NLD, LD, PE )
+
+! Loads PE on the 2 ends, in element coordinates, that are equivalent to the span loads LD. KE is the stiffness matrix from subr
+! BEAM_STIFFNESS (without pin flags).
+
+      INTEGER(LONG), INTENT(IN)       :: NSTA, NLD
+      REAL(DOUBLE) , INTENT(IN)       :: SEC(7,NSTA), L, E, G, K1, K2, S1, S2, OFF_NA(4), KE(12,12), LD(9,NLD)
+      REAL(DOUBLE) , INTENT(OUT)      :: PE(12)
+      INTEGER(LONG)                   :: I, J, IS, IG, NB, IERR
+      LOGICAL                         :: NO_TOR
+      REAL(DOUBLE)                    :: BRK(NSTA+2*NLD), B(6,6), C(6,6), RN1, RN2, X, WT, R(6), S(6), D0(6)
+
+      PE = 0.D0
+
+      NB = NSTA                                            ! Integration intervals: between the stations and the load ends
+      BRK(1:NSTA) = SEC(1,:)*L
+      DO I=1,NLD
+         DO J=2,3
+            IF ((LD(J,I) > 0.D0) .AND. (LD(J,I) < L)) THEN
+               NB = NB + 1
+               BRK(NB) = LD(J,I)
+            ENDIF
+         ENDDO
+      ENDDO
+      DO I=2,NB
+         X = BRK(I)
+         J = I - 1
+         DO WHILE (J >= 1)
+            IF (BRK(J) <= X) EXIT
+            BRK(J+1) = BRK(J)
+            J = J - 1
+         ENDDO
+         BRK(J+1) = X
+      ENDDO
+
+      D0 = 0.D0                                            ! Displ's of end B of the cantilever under the span loads
+      DO IS=1,NB-1
+         IF (BRK(IS+1) - BRK(IS) <= 1.D-12*L) CYCLE
+         DO IG=1,3
+            X  = 0.5D0*(BRK(IS) + BRK(IS+1)) + 0.5D0*(BRK(IS+1) - BRK(IS))*G3X(IG)
+            WT = 0.5D0*(BRK(IS+1) - BRK(IS))*G3W(IG)
+            CALL BEAM_SECTION_BC ( NSTA, SEC, L, E, G, K1, K2, S1, S2, OFF_NA, X/L, B, C, RN1, RN2, NO_TOR, IERR )
+            IF (IERR /= 0) RETURN
+            CALL BEAM_SPAN_RESULTANT ( NLD, LD, X, L, X, R )   ! Section forces from the loads beyond x, as in B
+            S    = R
+            S(5) = R(5) - RN2*R(1)
+            S(6) = R(6) + RN1*R(1)
+            S(2) = S(2) - (S1/L)*S(6)
+            S(3) = S(3) + (S2/L)*S(5)
+            D0   = D0 + WT*MATMUL( TRANSPOSE(B), MATMUL( C, S ) )
+         ENDDO
+      ENDDO
+
+      PE(7:12) = MATMUL( KE(7:12,7:12), D0 )
+      CALL BEAM_SPAN_RESULTANT ( NLD, LD, 0.D0, L, 0.D0, R )   ! End A has the rest of the loads
+      PE(1:6)  = R - PE(7:12)
+      PE(5)    = PE(5) + L*PE(9)
+      PE(6)    = PE(6) - L*PE(8)
+
+      END SUBROUTINE BEAM_SPAN_LOADS
 
 ! ##################################################################################################################################
 

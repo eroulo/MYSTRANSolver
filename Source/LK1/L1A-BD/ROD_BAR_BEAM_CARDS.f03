@@ -32,7 +32,8 @@
 
    EXTERNAL :: ELEPRO
 
-   PUBLIC :: BD_BAROR, BD_BAROR0, BD_BEAMOR, BD_BEAMOR0, BD_CBAR, BD_CBAR0, BD_CROD, BD_CONROD, BD_PROD, BD_PBAR, BD_PBARL, BD_PBEAM, BD_PLOTEL
+   PUBLIC :: BD_BAROR, BD_BAROR0, BD_BEAMOR, BD_BEAMOR0, BD_CBAR, BD_CBAR0, BD_CROD, BD_CONROD, BD_PROD, BD_PBAR, BD_PBARL, BD_PBEAM, BD_PBEAML, &
+             BD_PLOTEL
 
    CONTAINS
 
@@ -3388,6 +3389,324 @@ D_do1:   DO J=2,9                                          ! --- Read cross-sect
          END SUBROUTINE STORE_ERR
 
       END SUBROUTINE PBEAM_STORE
+
+! ##################################################################################################################################
+
+      SUBROUTINE BD_PBEAML ( CARD, LARGE_FLD_INP )
+
+! Processes PBEAML Bulk Data Cards:
+
+!   parent        :  PID, MID, GROUP, TYPE
+!   continuations :  a stream of fields:  DIM1(A), ..., DIMn(A), NSM(A), then for each station (intermediate ones and end B)
+!                    SO, X/XB, DIM1, ..., DIMn, NSM
+
+! Blank dimensions and NSM default to the end A values at end B and are interpolated linearly between end A and end B at an
+! intermediate station. The section properties at each station are calculated from the dimensions by subr BEAM_SECTION_PROPS and
+! the equivalent PBEAM is stored in arrays PBEAM, RPBEAM by subr PBEAM_STORE. The element axis is at the shear centre.
+
+      USE PENTIUM_II_KIND, ONLY       :  BYTE, LONG, DOUBLE
+      USE IOUNT1, ONLY                :  WRT_ERR, ERR, F06
+      USE SCONTR, ONLY                :  BLNK_SUB_NAM, ECHO, FATAL_ERR, IERRFL, JCARD_LEN, JF, MPBEAM_STA, NPBEAM
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE
+      USE MODEL_STUF, ONLY            :  PBEAM, RPBEAM
+
+      USE BDF_CARD_CONTINUATIONS, ONLY:  MKJCARD, NEXTC, NEXTC2
+      USE BDF_FIELD_VALIDATION, ONLY  :  BD_IMBEDDED_BLANK, CRDERR, I4FLD
+      USE BEAM_SECTION_LIBRARY, ONLY  :  BEAM_SECTION_NDIM, BEAM_SECTION_PROPS
+
+      IMPLICIT NONE
+
+      INTEGER(LONG), PARAMETER        :: MFLD = 8*MPBEAM_STA + 8          ! Max number of fields in the stream (9 per station at most)
+
+      CHARACTER(LEN=LEN(BLNK_SUB_NAM)):: SUBR_NAME   =   'BD_PBEAML'
+      CHARACTER(LEN=*), INTENT(INOUT) :: CARD               ! A Bulk Data card
+      CHARACTER(LEN=*), INTENT(IN)    :: LARGE_FLD_INP      ! If 'Y', CARD is large field format
+      CHARACTER(LEN(CARD))            :: CHILD              ! "Child" card read in subr NEXTC, called herein
+      CHARACTER(LEN=JCARD_LEN)        :: JCARD(10)          ! The 10 fields of 8 characters making up CARD
+      CHARACTER(LEN(JCARD))           :: FLD(MFLD)          ! The stream of fields of the continuations
+      CHARACTER(LEN(JCARD))           :: GROUP              ! Cross-section group
+      CHARACTER(LEN(JCARD))           :: ID                 ! Property ID for this PBEAML
+      CHARACTER(LEN(JCARD))           :: NAME               ! Char name for output error purposes
+      CHARACTER(LEN(JCARD))           :: STYPE              ! Cross-section type
+      CHARACTER(LEN(JCARD))           :: TOKEN              ! A field, left adjusted
+
+      INTEGER(LONG)                   :: I, J, K            ! DO loop indices
+      INTEGER(LONG)                   :: IB                 ! Station that is end B
+      INTEGER(LONG)                   :: ICONT              ! Indicator of whether a cont card exists. Output from subr NEXTC
+      INTEGER(LONG)                   :: IERR               ! Error indicator
+      INTEGER(LONG)                   :: MATERIAL_ID        ! Material ID (field 3 of this property card)
+      INTEGER(LONG)                   :: NDIM               ! Number of dimensions of the cross-section type
+      INTEGER(LONG)                   :: NFLD               ! Number of fields in the stream
+      INTEGER(LONG)                   :: NS                 ! Number of stations (end A is station 1)
+      INTEGER(LONG)                   :: PROPERTY_ID        ! Property ID (field 2 of this property card)
+      INTEGER(LONG)                   :: SO(MPBEAM_STA)     ! Stress output option at the stations: 0 NO, 1 YES
+
+      LOGICAL                         :: BLANK(6,MPBEAM_STA)! For subr PBEAM_STORE (nothing is blank here)
+      LOGICAL                         :: DBLANK(7,MPBEAM_STA)! True if a dimension or NSM (7) was blank at a station
+      LOGICAL                         :: TBLANK(16)         ! For subr PBEAM_STORE
+
+      REAL(DOUBLE)                    :: DIM(7,MPBEAM_STA)  ! Dimensions (1-6) and NSM (7) at the stations
+      REAL(DOUBLE)                    :: K1, K2, N1, N2     ! Shear factors and neutral axis coordinates of a section
+      REAL(DOUBLE)                    :: P(2,4)             ! Stress recovery points of a section
+      REAL(DOUBLE)                    :: R8INP              ! A real value read
+      REAL(DOUBLE)                    :: RSTA(15,MPBEAM_STA)! X/XB, A, I1, I2, I12, J, NSM, C1, C2, D1, D2, E1, E2, F1, F2
+      REAL(DOUBLE)                    :: TAIL(16)           ! K1, K2, S1, S2, NSI(A), NSI(B), CW(A), CW(B), M1(A), ... , N2(B)
+      REAL(DOUBLE)                    :: XB(MPBEAM_STA)     ! X/XB of the stations
+
+! **********************************************************************************************************************************
+      CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
+
+      NPBEAM = NPBEAM + 1
+
+      RSTA   = ZERO
+      TAIL   = ZERO
+      BLANK  = .FALSE.
+      TBLANK = .FALSE.
+      DBLANK = .FALSE.
+      DIM    = ZERO
+      XB     = ZERO
+      SO     = 1
+      PROPERTY_ID = 0
+      MATERIAL_ID = 0
+
+! Parent entry
+
+      NAME = JCARD(1)
+      ID   = JCARD(2)
+      CALL I4FLD ( JCARD(2), JF(2), PROPERTY_ID )
+      IF (IERRFL(2) == 'N') THEN
+         DO J=1,NPBEAM-1
+            IF (PROPERTY_ID == PBEAM(J,1)) THEN
+               FATAL_ERR = FATAL_ERR + 1
+               WRITE(ERR,1145) JCARD(1),PROPERTY_ID
+               WRITE(F06,1145) JCARD(1),PROPERTY_ID
+               EXIT
+             ENDIF
+         ENDDO
+         PBEAM(NPBEAM,1) = PROPERTY_ID
+      ENDIF
+
+      CALL I4FLD ( JCARD(3), JF(3), MATERIAL_ID )
+      IF (IERRFL(3) == 'N') THEN
+         IF (MATERIAL_ID <= 0) THEN
+            FATAL_ERR = FATAL_ERR + 1
+            WRITE(ERR,1192) JF(3), JCARD(1), JCARD(2), ' > 0 ', MATERIAL_ID
+            WRITE(F06,1192) JF(3), JCARD(1), JCARD(2), ' > 0 ', MATERIAL_ID
+         ELSE
+            PBEAM(NPBEAM,2) = MATERIAL_ID
+         ENDIF
+      ENDIF
+
+      GROUP = ADJUSTL(JCARD(4))
+      STYPE = ADJUSTL(JCARD(5))
+      CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,0,0,0,0 )
+      CALL CRDERR ( CARD )
+
+! Stream of fields from the continuations
+
+      NFLD = 0
+      FLD(1:MFLD)(1:) = ' '
+      DO
+         IF (LARGE_FLD_INP == 'N') THEN
+            CALL NEXTC  ( CARD, ICONT, IERR )
+         ELSE
+            CALL NEXTC2 ( CARD, ICONT, IERR, CHILD )
+            CARD = CHILD
+         ENDIF
+         IF (ICONT /= 1) EXIT
+         CALL MKJCARD ( SUBR_NAME, CARD, JCARD )
+         CALL BD_IMBEDDED_BLANK ( JCARD,2,3,4,5,6,7,8,9 )
+         DO J=2,9
+            IF (NFLD < MFLD) THEN
+               NFLD = NFLD + 1
+               FLD(NFLD) = JCARD(J)
+            ELSE IF (JCARD(J)(1:) /= ' ') THEN
+               CALL PBEAML_ERR ( 'TOO MANY FIELDS ON THE CONTINUATION ENTRIES' )
+               RETURN
+            ENDIF
+         ENDDO
+      ENDDO
+      DO WHILE (NFLD > 0)                                  ! Trailing blank fields are not part of the stream
+         IF (FLD(NFLD)(1:) /= ' ') EXIT
+         NFLD = NFLD - 1
+      ENDDO
+
+      IF ((GROUP(1:) /= ' ') .AND. (GROUP /= 'MSCBML0')) THEN
+         CALL PBEAML_ERR ( 'THE ONLY CROSS-SECTION GROUP AVAILABLE IS MSCBML0' )
+         RETURN
+      ENDIF
+      NDIM = BEAM_SECTION_NDIM ( STYPE )
+      IF (NDIM == 0) THEN
+         CALL PBEAML_ERR ( 'CROSS-SECTION TYPE "'//TRIM(STYPE)//'" IS NOT ONE OF: ROD, TUBE, L, I, CHAN, T, BOX, BAR, CROSS, H, T1,'//  &
+                           ' I1, CHAN1, Z, CHAN2, T2, BOX1, HEXA, HAT, HAT1' )
+         RETURN
+      ENDIF
+
+! End A: NDIM dimensions and NSM. Then the stations: SO, X/XB, NDIM dimensions, NSM
+
+      NS = 1
+      K  = 0
+      IERR = 0
+      DO
+         IF (NS > 1) THEN
+            TOKEN = ADJUSTL(FLD(K+1))
+            IF      (TOKEN == 'NO') THEN
+               SO(NS) = 0
+            ELSE IF ((TOKEN /= 'YES') .AND. (TOKEN(1:) /= ' ')) THEN
+               CALL PBEAML_ERR ( 'THE STRESS OUTPUT OPTION SO OF A STATION MUST BE YES OR NO BUT IS "'//TRIM(TOKEN)//'"' )
+               RETURN
+            ENDIF
+            XB(NS) = ONE
+            IF (FLD(K+2)(1:) /= ' ') THEN
+               CALL RDFLD ( FLD(K+2), XB(NS) )
+            ENDIF
+            K = K + 2
+         ENDIF
+         DO J=1,NDIM+1
+            I = J
+            IF (J == NDIM+1) I = 7
+            IF (K+J > NFLD) THEN
+               DBLANK(I,NS) = .TRUE.
+            ELSE IF (FLD(K+J)(1:) == ' ') THEN
+               DBLANK(I,NS) = .TRUE.
+            ELSE
+               CALL RDFLD ( FLD(K+J), DIM(I,NS) )
+            ENDIF
+         ENDDO
+         K = K + NDIM + 1
+         IF (K >= NFLD) EXIT
+         IF (NS == MPBEAM_STA) THEN
+            CALL PBEAML_ERR ( 'TOO MANY STATIONS. THE MAX IS 9 INTERMEDIATE STATIONS AND END B' )
+            RETURN
+         ENDIF
+         NS = NS + 1
+      ENDDO
+      IF (IERR /= 0) RETURN
+
+      DO J=1,NDIM
+         IF (DBLANK(J,1)) THEN
+            CALL PBEAML_ERR ( 'ALL THE DIMENSIONS OF THE CROSS-SECTION ARE NEEDED AT END A' )
+            RETURN
+         ENDIF
+      ENDDO
+
+! Blank dimensions and NSM: end B from end A, intermediate stations by interpolation between ends A and B
+
+      IB = 0
+      DO I=2,NS
+         IF (DABS(XB(I) - ONE) <= 1.D-6) IB = I
+      ENDDO
+      IF ((NS > 1) .AND. (IB == 0)) THEN
+         CALL PBEAML_ERR ( 'ONE OF THE STATIONS MUST BE END B, WITH X/XB = 1.' )
+         RETURN
+      ENDIF
+      IF (IB > 0) THEN
+         DO J=1,7
+            IF (DBLANK(J,IB)) DIM(J,IB) = DIM(J,1)
+         ENDDO
+         DO I=2,NS
+            IF (I /= IB) THEN
+               DO J=1,7
+                  IF (DBLANK(J,I)) DIM(J,I) = DIM(J,1) + XB(I)*(DIM(J,IB) - DIM(J,1))
+               ENDDO
+            ENDIF
+         ENDDO
+      ENDIF
+
+! Section properties at the stations. There is 1 pair of shear factors for the element: those of end B
+
+      DO I=1,NS
+         CALL BEAM_SECTION_PROPS ( STYPE, DIM(1:6,I), RSTA(2,I), RSTA(3,I), RSTA(4,I), RSTA(5,I), RSTA(6,I), K1, K2, N1, N2, P,    &
+                                   IERR )
+         IF (IERR /= 0) THEN
+            CALL PBEAML_ERR ( 'THE DIMENSIONS ARE NOT THOSE OF A VALID CROSS-SECTION OF TYPE '//TRIM(STYPE) )
+            RETURN
+         ENDIF
+         RSTA(1,I) = XB(I)
+         RSTA(7,I) = DIM(7,I)
+         DO J=1,4
+            RSTA(6+2*J,I) = P(1,J)
+            RSTA(7+2*J,I) = P(2,J)
+         ENDDO
+         IF (I == 1) THEN
+            TAIL( 1) = K1
+            TAIL( 2) = K2
+            TAIL(13) = N1
+            TAIL(14) = N2
+            TAIL(15) = N1
+            TAIL(16) = N2
+         ELSE IF (I == IB) THEN                            ! (the shear factors of a tapered beam are those of end B)
+            TAIL( 1) = K1
+            TAIL( 2) = K2
+            TAIL(15) = N1
+            TAIL(16) = N2
+         ENDIF
+      ENDDO
+
+      CALL PBEAM_STORE ( NAME, ID, NS, SO, RSTA, BLANK, TAIL, TBLANK )
+
+! Echo of the equivalent PBEAM
+
+      IF (ECHO(1:4) /= 'NONE') THEN
+         NS = NINT(RPBEAM(NPBEAM,17))
+         WRITE(F06,2001) PROPERTY_ID, TRIM(STYPE), (RPBEAM(NPBEAM,J),J=1,2), (RPBEAM(NPBEAM,J),J=13,16)
+         DO I=1,NS
+            K = 17 + 16*(I-1)
+            WRITE(F06,2002) (RPBEAM(NPBEAM,K+J),J=1,7)
+            WRITE(F06,2003) (RPBEAM(NPBEAM,K+J),J=8,15)
+         ENDDO
+         WRITE(F06,*)
+      ENDIF
+
+      RETURN
+
+! **********************************************************************************************************************************
+ 1145 FORMAT(' *ERROR  1145: DUPLICATE ',A,' ENTRY WITH ID = ',I8)
+
+ 1192 FORMAT(' *ERROR  1192: ID IN FIELD ',I3,' OF ',A,A,' MUST BE ',A,' BUT IS = ',I8)
+
+ 2001 FORMAT(/,' PBEAML ',I8,' (',A,') IS REPLACED BY A PBEAM WITH:',/,                                                            &
+               '    K1, K2                    = ',2(1ES15.7),/,                                                                    &
+               '    N1(A), N2(A), N1(B), N2(B)= ',4(1ES15.7),/,                                                                    &
+               '    and, at each station, X/XB, A, I1, I2, I12, J, NSM and the stress recovery points C1, C2, ..., F1, F2:')
+
+ 2002 FORMAT(4X,7(1ES15.7))
+
+ 2003 FORMAT(19X,8(1ES15.7))
+
+! **********************************************************************************************************************************
+
+      CONTAINS
+
+         SUBROUTINE PBEAML_ERR ( MSG )
+
+         CHARACTER(LEN=*), INTENT(IN) :: MSG
+
+         FATAL_ERR = FATAL_ERR + 1
+         WRITE(ERR,"(' *ERROR  1968: ',A,' ID = ',A,': ',A)") TRIM(NAME), TRIM(ADJUSTL(ID)), MSG
+         WRITE(F06,"(' *ERROR  1968: ',A,' ID = ',A,': ',A)") TRIM(NAME), TRIM(ADJUSTL(ID)), MSG
+
+         END SUBROUTINE PBEAML_ERR
+
+         SUBROUTINE RDFLD ( CHR, VAL )
+
+         ! Reads a real value from a field of the stream
+
+         CHARACTER(LEN=*), INTENT(IN) :: CHR
+         REAL(DOUBLE), INTENT(INOUT)  :: VAL
+         INTEGER(LONG)                :: IOS
+
+         READ(CHR,'(F16.0)',IOSTAT=IOS) R8INP
+         IF ((IOS == 0) .AND. (INDEX(CHR,'.') > 0)) THEN
+            VAL = R8INP
+         ELSE
+            CALL PBEAML_ERR ( 'THE FIELD "'//TRIM(ADJUSTL(CHR))//'" ON A CONTINUATION ENTRY SHOULD BE A REAL NUMBER' )
+            IERR = 1
+         ENDIF
+
+         END SUBROUTINE RDFLD
+
+      END SUBROUTINE BD_PBEAML
 
 
       SUBROUTINE BD_PLOTEL ( CARD )

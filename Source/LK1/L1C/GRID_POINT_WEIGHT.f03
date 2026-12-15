@@ -44,7 +44,7 @@
       USE PARAMS, ONLY                :  EPSIL, GRDPNT, MEFMGRID, MEFMLOC, SUPWARN, WTMASS
       USE DEBUG_PARAMETERS, ONLY      :  DEBUG
       USE TIMDAT, ONLY                :  TSEC
-      USE CONSTANTS_1, ONLY           :  ZERO
+      USE CONSTANTS_1, ONLY           :  ZERO, ONE
       USE MODEL_STUF, ONLY            :  AGRID, BGRID, CONM2, CORD, CAN_ELEM_TYPE_OFFSET, ELDT, ELGP, NUM_EMG_FATAL_ERRS,          &
                                          GRID, GRID_ID, MCG, ME, MEFFMASS_CALC, MEFM_RB_MASS,                                      &
                                          MODEL_MASS, MODEL_IXX, MODEL_IYY, MODEL_IZZ, MODEL_XCG, MODEL_YCG, MODEL_ZCG,             &
@@ -108,6 +108,10 @@
       REAL(DOUBLE)                    :: XDE(3,MELGP)      ! XD for each grid of the current element
       REAL(DOUBLE)                    :: MJK               ! Translational mass term of ME for a pair of element grids
       INTEGER(LONG)                   :: JDOFE(MELGP)      ! 1st translational DOF in ME for each grid of the element
+      INTEGER(LONG)                   :: K3                ! DO loop index
+      REAL(DOUBLE)                    :: DRB(12,6)         ! Rigid body motions of the 2 ends of a BEAM in element coords
+      REAL(DOUBLE)                    :: M6(6,6)           ! Rigid body mass matrix of a BEAM element about XREF in basic coords
+      REAL(DOUBLE)                    :: RB(3), TB(3)      ! Rotation and translation of a point in a rigid body motion
       INTEGER(LONG)                   :: K2                ! DO loop index over the grids of an element
       REAL(DOUBLE)                    :: XREF(3)           ! GRDPNT basic coords (or origin of basic sys if GRDPNT doesn't exist)
       REAL(DOUBLE)                    :: X2                ! XD(1)*XD(1)
@@ -245,6 +249,51 @@ k_do111:                         DO K=1,NCORD
                      XDE(3,J) = RGRID(BGRID(J),3) + BASIC_OFF(3) - XREF(3)
 
                   ENDDO elgp_do
+                  IF (TYPE == 'BEAM    ') THEN             ! The BEAM mass matrix has the offsets of the neutral axis and of
+                                                           ! the nonstructural mass from the element axis, and the rotary
+                     DO J=1,2                              ! inertia of the sections: use the whole D'*ME*D, with ME in element
+                        DO K=1,6                           ! coords at the element ends and D the 6 rigid body motions about XREF
+                           TB = ZERO
+                           RB = ZERO
+                           IF (K <= 3) THEN
+                              TB(K) = ONE
+                           ELSE
+                              RB(K-3) = ONE
+                              TB(1) = RB(2)*XDE(3,J) - RB(3)*XDE(2,J)
+                              TB(2) = RB(3)*XDE(1,J) - RB(1)*XDE(3,J)
+                              TB(3) = RB(1)*XDE(2,J) - RB(2)*XDE(1,J)
+                           ENDIF
+                           DO K2=1,3
+                              DRB(6*(J-1)+K2  ,K) = TE(K2,1)*TB(1) + TE(K2,2)*TB(2) + TE(K2,3)*TB(3)
+                              DRB(6*(J-1)+K2+3,K) = TE(K2,1)*RB(1) + TE(K2,2)*RB(2) + TE(K2,3)*RB(3)
+                           ENDDO
+                        ENDDO
+                     ENDDO
+                     DO J=1,6
+                        DO K=1,6
+                           M6(J,K) = ZERO
+                           DO K2=1,12
+                              MJK = ZERO
+                              DO K3=1,12
+                                 MJK = MJK + ME(K2,K3)*DRB(K3,K)
+                              ENDDO
+                              M6(J,K) = M6(J,K) + DRB(K2,J)*MJK
+                           ENDDO
+                        ENDDO
+                     ENDDO
+                     MASS = MASS + M6(1,1)
+                     MX   = MX + M6(2,6)
+                     MY   = MY + M6(3,4)
+                     MZ   = MZ + M6(1,5)
+                     MOI1(1,1) = MOI1(1,1) + M6(4,4)
+                     MOI1(2,2) = MOI1(2,2) + M6(5,5)
+                     MOI1(3,3) = MOI1(3,3) + M6(6,6)
+                     MOI1(2,1) = MOI1(2,1) + M6(5,4)
+                     MOI1(3,1) = MOI1(3,1) + M6(6,4)
+                     MOI1(3,2) = MOI1(3,2) + M6(6,5)
+                     CALL COUNTER_PROGRESS(I)
+                     CYCLE elems
+                  ENDIF
                                                            ! Rigid body mass D'*ME*D from the translational terms of ME. Assumes
                                                            ! the terms for a pair of grids are the same for x, y and z
                   DO J=1,ELGP
